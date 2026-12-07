@@ -1902,7 +1902,10 @@ fn a_middle_release_with_no_press_belongs_to_whatever_is_under_it() {
 fn a_hover_card_waits_as_long_as_chromes() {
     // Chrome: 300 ms, plus 500 more the wider the tabs, plus 500 at full width.
     assert_eq!(card_delay_ms(46.0), 300.0, "a tab 64 wide");
-    assert!((card_delay_ms(238.0) - 1300.0).abs() < 1e-9, "a tab 256 wide");
+    assert!(
+        (card_delay_ms(238.0) - 1300.0).abs() < 1e-9,
+        "a tab 256 wide"
+    );
     let mid = card_delay_ms(120.0);
     assert!(mid > 300.0 && mid < 800.0, "{mid}");
 }
@@ -1960,7 +1963,10 @@ fn a_second_click_on_a_narrow_tab_just_selected_does_not_close_it() {
     assert_eq!(s.hit_test(point(x, y)), CaptionHit::Tab(3), "no X yet");
     down(&mut s, x, y);
     up(&mut s, x, y);
-    assert_eq!(s.take_events(), vec![ShellEvent::SelectTab(s.tab_id(3).unwrap())]);
+    assert_eq!(
+        s.take_events(),
+        vec![ShellEvent::SelectTab(s.tab_id(3).unwrap())]
+    );
     s.select(s.tab_id(3).unwrap());
     // A double click's second press lands where the active tab's X now is.
     mv(&mut s, x + 1.0, y);
@@ -1986,7 +1992,10 @@ fn closing_by_mouse_keeps_the_next_x_under_the_pointer_when_widths_differ_by_a_p
     // A room of 895 for 10 tabs: five of 90 and five of 89.
     let mut s = strip(10, 1129.0);
     let widths: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
-    assert_eq!(widths, [90.0, 90.0, 90.0, 90.0, 90.0, 89.0, 89.0, 89.0, 89.0, 89.0]);
+    assert_eq!(
+        widths,
+        [90.0, 90.0, 90.0, 90.0, 90.0, 89.0, 89.0, 89.0, 89.0, 89.0]
+    );
     let (x, y) = (x_center(&s, 2), 19.0);
     assert_eq!(s.hit_test(point(x, y)), CaptionHit::TabClose(2));
     let closed = s.tab_id(2).unwrap();
@@ -1996,7 +2005,11 @@ fn closing_by_mouse_keeps_the_next_x_under_the_pointer_when_widths_differ_by_a_p
     assert_eq!(s.take_events(), vec![ShellEvent::CloseTabRequested(closed)]);
     s.close(closed);
     assert!(s.width_is_held());
-    assert_eq!(s.hit_test(point(x, y)), CaptionHit::TabClose(2), "the next X is under it");
+    assert_eq!(
+        s.hit_test(point(x, y)),
+        CaptionHit::TabClose(2),
+        "the next X is under it"
+    );
     assert_eq!(s.tab_rects()[2].x.0 + s.tab_rects()[2].width.0, x + 19.0);
 }
 
@@ -2015,7 +2028,11 @@ fn tab_key_skips_an_x_that_is_not_shown() {
 #[test]
 fn a_click_keeps_the_hover_card_away_until_the_pointer_moves_to_another_tab() {
     let mut s = strip(3, 800.0);
-    let (first, second, y) = (s.tab_rects()[1].x.0 + 20.0, s.tab_rects()[2].x.0 + 20.0, 19.0);
+    let (first, second, y) = (
+        s.tab_rects()[1].x.0 + 20.0,
+        s.tab_rects()[2].x.0 + 20.0,
+        19.0,
+    );
     mv(&mut s, first, y);
     assert_eq!(s.card_target().map(|c| c.0), s.tab_id(1));
     down(&mut s, first, y);

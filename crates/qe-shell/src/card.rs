@@ -207,7 +207,10 @@ mod tests {
     fn a_card_with_no_detail_has_one_line() {
         let m = fixed();
         let (_, h) = card_size(&text("Untitled", ""), &m);
-        assert_eq!(h, (24.0 + m.measure("Untitled", TITLE_TOKEN).height.0).ceil());
+        assert_eq!(
+            h,
+            (24.0 + m.measure("Untitled", TITLE_TOKEN).height.0).ceil()
+        );
     }
 
     #[test]

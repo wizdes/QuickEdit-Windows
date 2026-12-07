@@ -1808,6 +1808,10 @@ mod card_place_tests {
         assert_eq!(clamp_into(1800, 80, 256, 60, area), (1664, 80));
         assert_eq!(clamp_into(-40, 80, 256, 60, area), (0, 80));
         assert_eq!(clamp_into(100, 1000, 256, 60, area), (100, 980));
-        assert_eq!(clamp_into(100, 80, 256, 60, area), (100, 80), "inside: unchanged");
+        assert_eq!(
+            clamp_into(100, 80, 256, 60, area),
+            (100, 80),
+            "inside: unchanged"
+        );
     }
 }

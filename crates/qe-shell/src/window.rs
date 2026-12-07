@@ -1079,7 +1079,10 @@ impl Shared {
                     bottom: rect.bottom,
                 },
             ) {
-                eprintln!("copying a hover card to its window failed: {}", error.message);
+                eprintln!(
+                    "copying a hover card to its window failed: {}",
+                    error.message
+                );
             }
         }));
         let drawn = popup.paint(renderer.borrow_mut().as_mut(), &list);

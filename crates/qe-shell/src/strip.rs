@@ -962,7 +962,14 @@ impl TabStrip {
         let (width, extra) = if was_rightmost {
             let width = (old_list_width / count as f32).floor().min(t.max_width);
             let extra = (old_list_width - width * count as f32).round().max(0.0) as usize;
-            (width, if width >= t.max_width { 0 } else { extra.min(count) })
+            (
+                width,
+                if width >= t.max_width {
+                    0
+                } else {
+                    extra.min(count)
+                },
+            )
         } else {
             // `tab_rects` still has the places from before the close. The tabs keep their
             // whole widths, and the closed tab's extra pixel, if it had one, goes.
@@ -2417,8 +2424,14 @@ impl TabStrip {
             let body_x = a.x.0 + t.flare - t.overlap / 2.0;
             let body_right = a.x.0 + a.width.0 - (t.flare - t.overlap / 2.0);
             let corners = [
-                (self.active.checked_sub(1), r(body_x - t.flare, bottom - t.flare, t.flare, t.flare)),
-                (Some(self.active + 1), r(body_right, bottom - t.flare, t.flare, t.flare)),
+                (
+                    self.active.checked_sub(1),
+                    r(body_x - t.flare, bottom - t.flare, t.flare, t.flare),
+                ),
+                (
+                    Some(self.active + 1),
+                    r(body_right, bottom - t.flare, t.flare, t.flare),
+                ),
             ];
             for (neighbor, corner) in corners {
                 let Some(&(n, b)) = neighbor.and_then(|n| shown.iter().find(|&&(i, _)| i == n))
@@ -2426,8 +2439,8 @@ impl TabStrip {
                     continue;
                 };
                 let look = self.look(CaptionHit::Tab(n));
-                let hovered = look == Look::Pressed
-                    || self.hovering(n) && self.pressed == CaptionHit::None;
+                let hovered =
+                    look == Look::Pressed || self.hovering(n) && self.pressed == CaptionHit::None;
                 if hovered {
                     list.push(DrawCommand::PushClip(corner));
                     self.hover_shape(list, t, Self::hover_area(b, t));

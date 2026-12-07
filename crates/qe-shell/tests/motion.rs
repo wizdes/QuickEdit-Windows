@@ -2615,7 +2615,11 @@ fn a_hover_card_waits_like_chromes_then_follows_the_pointer_from_tab_to_tab() {
     assert_eq!(f.window.hover_card().unwrap(), None, "it waits first");
     assert_eq!(f.window.hover_card_waiting().unwrap(), Some(ids[1]));
     f.window.hover_card_tick().unwrap();
-    let (tab, text) = f.window.hover_card().unwrap().expect("a card after the wait");
+    let (tab, text) = f
+        .window
+        .hover_card()
+        .unwrap()
+        .expect("a card after the wait");
     assert_eq!(tab, ids[1]);
     assert_eq!(text.title, "Tab 1");
     assert_eq!(text.detail, "C:\\Notes");

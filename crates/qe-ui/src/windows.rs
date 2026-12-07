@@ -402,6 +402,14 @@ pub struct PopupWindow {
     state: Rc<PopupState>,
     decoration_error: Option<windows::core::Error>,
 }
+/// Moves a box of this size at (x, y) the least to put it inside `area`. A box larger
+/// than the area keeps its left or top edge on the area's.
+pub fn clamp_into(x: i32, y: i32, width: i32, height: i32, area: RECT) -> (i32, i32) {
+    (
+        x.min(area.right - width).max(area.left),
+        y.min(area.bottom - height).max(area.top),
+    )
+}
 impl PopupWindow {
     /// Placed next to `anchor` inside the work area of the anchor's monitor.
     pub fn create_anchored(
@@ -467,6 +475,55 @@ impl PopupWindow {
             group,
             owner,
             true,
+            RECT {
+                left: x,
+                top: y,
+                right: x + width,
+                bottom: y + height,
+            },
+        )
+    }
+    /// Creates a popup that only shows, hidden: it takes no mouse capture and no focus,
+    /// and no press outside it ends it. Its owner moves and hides it. A tab's hover card
+    /// uses this.
+    pub fn create_passive(
+        owner: HWND,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> windows::core::Result<Self> {
+        let group = Rc::new(PopupGroup {
+            owner,
+            root: Cell::new(HWND::default()),
+            members: RefCell::new(Vec::new()),
+            restore_focus: Cell::new(None),
+            armed: Cell::new(false),
+            dismissed: Cell::new(None),
+            problems: RefCell::new(Vec::new()),
+        });
+        // It stays inside the work area of the monitor it starts on, as Chrome's card does.
+        let start = RECT {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + height,
+        };
+        // SAFETY: a plain query with a valid rectangle.
+        let monitor = unsafe { MonitorFromRect(&start, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `info` has its size set, and the monitor came from the call above.
+        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return Err(windows::core::Error::from_thread());
+        }
+        let (x, y) = clamp_into(x, y, width, height, info.rcWork);
+        Self::create_in(
+            group,
+            owner,
+            false,
             RECT {
                 left: x,
                 top: y,
@@ -1733,5 +1790,28 @@ impl AlertModel {
             buttons,
             dropped_buttons,
         }
+    }
+}
+
+#[cfg(test)]
+mod card_place_tests {
+    use super::*;
+
+    #[test]
+    fn a_box_near_the_right_edge_moves_left_into_the_work_area() {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(clamp_into(1800, 80, 256, 60, area), (1664, 80));
+        assert_eq!(clamp_into(-40, 80, 256, 60, area), (0, 80));
+        assert_eq!(clamp_into(100, 1000, 256, 60, area), (100, 980));
+        assert_eq!(
+            clamp_into(100, 80, 256, 60, area),
+            (100, 80),
+            "inside: unchanged"
+        );
     }
 }

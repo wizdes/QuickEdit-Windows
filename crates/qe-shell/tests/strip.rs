@@ -6,7 +6,7 @@ use qe_api::{
 };
 use qe_shell::{
     CONTENT_WIDGET, CaptionHit, ContrastColors, FrameMode, ShellEvent, ShellTokens, Tab, TabId,
-    TabStrip, caption_hit, maximized_insets,
+    TabStrip, caption_hit, card_delay_ms, maximized_insets,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -116,11 +116,14 @@ fn widths_and_overflow() {
         for count in [1, 3, 10, 40] {
             let s = strip(count, width);
             assert_eq!(s.tab_rects().len(), count);
-            assert!(s.tab_width() <= 240.0);
-            assert!(s.tab_width() >= 80.0);
-            assert_eq!(s.overflow(), count as f32 * 80.0 + 31.0 > width - 138.0);
+            // Chrome's tabs are 56 to 256 wide and overlap by 18: slots of 38 to 238.
+            // The slots, the + and a place to drag take 96 besides the window buttons.
+            assert!(s.tab_width() <= 238.0);
+            assert!(s.tab_width() >= 38.0);
+            assert_eq!(s.overflow(), count as f32 * 38.0 > width - 138.0 - 96.0);
             if !s.overflow() {
-                assert!(s.plus_rect().x.0 >= s.tab_rects().last().unwrap().x.0 + s.tab_width());
+                let last = s.tab_rects().last().unwrap();
+                assert!(s.plus_rect().x.0 >= last.x.0 + last.width.0);
             }
         }
     }
@@ -148,17 +151,17 @@ fn caption_buttons_and_edges_at_three_scales() {
         // The top band resizes, and only above the tabs.
         assert_eq!(at(300.0, 1.0), CaptionHit::ResizeTop);
         assert_eq!(at(1.0, 1.0), CaptionHit::ResizeTop);
-        assert_eq!(at(300.0, 7.5), CaptionHit::ResizeTop);
-        // Nothing else in the client area resizes.
-        assert_eq!(at(7.0, 20.0), CaptionHit::Tab(0));
+        assert_eq!(at(300.0, 5.5), CaptionHit::ResizeTop);
+        // Nothing else in the client area resizes. Chrome's first tab starts 12 in.
+        assert_eq!(at(13.0, 20.0), CaptionHit::Tab(0));
         assert_eq!(at(300.0, 300.0), CaptionHit::None);
         assert_eq!(at(1.0, 300.0), CaptionHit::None);
         assert_eq!(at(799.0, 300.0), CaptionHit::None);
         assert_eq!(at(300.0, 599.0), CaptionHit::None);
         let plus = s.plus_rect();
-        assert_eq!(at(plus.x.0 + 5.0, 12.0), CaptionHit::NewTab);
-        assert_eq!(at(plus.x.0 + 5.0, 11.5), CaptionHit::Drag);
-        assert_eq!(at(plus.x.0 + 5.0, 6.0), CaptionHit::ResizeTop);
+        assert_eq!(at(plus.x.0 + 5.0, 6.0), CaptionHit::NewTab);
+        assert_eq!(at(plus.x.0 + 5.0, 33.5), CaptionHit::Drag);
+        assert_eq!(at(plus.x.0 + 5.0, 5.5), CaptionHit::ResizeTop);
     }
 }
 
@@ -166,11 +169,14 @@ fn caption_buttons_and_edges_at_three_scales() {
 fn maximized_has_no_top_band() {
     let mut s = strip(2, 800.0);
     s.set_maximized(true);
-    assert_eq!(s.hit_test(point(5.0, 1.0)), CaptionHit::Tab(0));
+    // Chrome's tabs and + take clicks up to the screen's edge when maximized.
+    assert_eq!(s.hit_test(point(15.0, 1.0)), CaptionHit::Tab(0));
     assert_eq!(s.hit_test(point(700.0, 1.0)), CaptionHit::Minimize);
-    assert_eq!(s.hit_test(point(500.0, 1.0)), CaptionHit::Drag);
-    assert_eq!(s.plus_rect().y.0, 4.0);
-    assert_eq!(s.plus_rect().height.0, 24.0);
+    assert_eq!(s.hit_test(point(600.0, 1.0)), CaptionHit::Drag);
+    let plus = s.plus_rect();
+    assert_eq!(s.hit_test(point(plus.x.0 + 14.0, 1.0)), CaptionHit::NewTab);
+    assert_eq!(plus.y.0, 6.0);
+    assert_eq!(plus.height.0, 28.0);
 }
 
 #[test]
@@ -229,19 +235,21 @@ fn max_insets() {
 }
 
 #[test]
-fn maximized_row_uses_restore_glyph_and_32_dips() {
+fn maximized_row_uses_restore_glyph_and_40_dips() {
     let mut s = strip(1, 800.0);
     s.set_maximized(true);
     s.layout(
         Rect {
-            height: Dip(32.0),
+            height: Dip(40.0),
             ..bounds(800.0)
         },
         &measure(),
     );
     let text = draw(&s, ThemeKind::Light).to_stable_text();
     assert!(text.contains("\"E923\""));
-    assert_eq!(s.hit_test(point(500.0, 35.0)), CaptionHit::None);
+    // Chrome keeps its 40 when maximized.
+    assert_eq!(s.hit_test(point(500.0, 39.5)), CaptionHit::Drag);
+    assert_eq!(s.hit_test(point(500.0, 40.5)), CaptionHit::None);
 }
 
 #[test]
@@ -268,8 +276,9 @@ fn replay_drag_and_close() {
         ))
         .unwrap();
         let steps: Vec<ReplayStep> = parse_replay(&script).unwrap();
-        // The replays' points are for tabs 199.67 wide.
-        let s = RefCell::new(strip(3, 768.0));
+        // The replays' points are for slots 199.67 wide, from 9: Chrome's first tab
+        // starts at the row's edge, half its overlap before its slot.
+        let s = RefCell::new(strip(3, 833.0));
         let log = RefCell::new(Vec::new());
         run_replay(
             &steps,
@@ -432,8 +441,8 @@ fn overflow_tab_stops_include_scroll_buttons_and_enter_on_close_asks() {
         s.take_events(),
         vec![ShellEvent::CloseTabRequested(s.tab_id(0).unwrap())]
     );
+    // Tab 39 is too narrow for its X, so no stop is there.
     s.set_focused(Some(CaptionHit::Tab(39)));
-    key(&mut s, VK_TAB, Modifiers::default());
     key(&mut s, VK_TAB, Modifiers::default());
     assert_eq!(s.focused(), Some(CaptionHit::ScrollRight));
 }
@@ -535,14 +544,14 @@ fn widening_or_closing_brings_scrolled_tabs_back() {
     }
     assert!(s.tab_rects()[0].x.0 < 0.0);
     s.layout(bounds(1600.0), &measure());
-    assert_eq!(s.tab_rects()[0].x.0, 0.0, "widening");
+    assert_eq!(s.tab_rects()[0].x.0, 9.0, "widening");
 
     let mut s = strip(10, 500.0);
     s.select(s.tab_id(9).unwrap());
     while s.tabs().len() > 3 {
         s.close(s.tab_id(0).unwrap());
     }
-    assert_eq!(s.tab_rects()[0].x.0, 0.0, "closing");
+    assert_eq!(s.tab_rects()[0].x.0, 9.0, "closing");
     assert!(!s.overflow());
 }
 
@@ -612,7 +621,8 @@ fn draw_and_widgets_work_before_any_layout() {
 fn press_tab_and_release_on_its_close_zone_does_nothing() {
     let mut s = strip(3, 800.0);
     let b = s.tab_rects()[1];
-    let close_x = b.x.0 + b.width.0 - 5.0;
+    // The center of Chrome's X, 19 before the slot's end.
+    let close_x = b.x.0 + b.width.0 - 19.0;
     down(&mut s, b.x.0 + 20.0, 20.0);
     up(&mut s, close_x, 20.0);
     assert_eq!(s.take_events(), vec![]);
@@ -665,12 +675,15 @@ fn tear_off_clears_press_and_uses_the_row_height() {
     s.set_maximized(true);
     let clean = draw(&s, ThemeKind::Light);
     down(&mut s, 100.0, 20.0);
+    // Chrome keeps its 40-high row when maximized, so a tear-off needs the same move.
     mv(&mut s, 100.0, 20.0 + 33.0);
+    assert_eq!(s.take_events(), vec![], "40 tall when maximized");
+    mv(&mut s, 100.0, 20.0 + 41.0);
     assert_eq!(
         s.take_events(),
         vec![ShellEvent::TearOffTab {
             tab: s.tab_id(0).unwrap(),
-            at: point(100.0, 53.0)
+            at: point(100.0, 61.0)
         }]
     );
     mv(&mut s, 100.0, 200.0);
@@ -679,7 +692,7 @@ fn tear_off_clears_press_and_uses_the_row_height() {
     let mut restored = strip(3, 800.0);
     down(&mut restored, 100.0, 20.0);
     mv(&mut restored, 100.0, 20.0 + 33.0);
-    assert_eq!(restored.take_events(), vec![], "40 tall when restored");
+    assert_eq!(restored.take_events(), vec![], "39 tall when restored");
     mv(&mut restored, 100.0, 20.0 + 41.0);
     assert_eq!(restored.take_events().len(), 1);
 }
@@ -901,14 +914,24 @@ fn strip_fills_only_its_row_and_the_active_tab_joins_the_text_area() {
     assert_eq!(
         list.commands[0],
         DrawCommand::FillRect {
-            rect: bounds(800.0),
+            rect: Rect {
+                height: Dip(39.0),
+                ..bounds(800.0)
+            },
             color: theme.tab_background
         }
     );
-    let DrawCommand::RoundedRect { rect, color, .. } = &list.commands[2] else {
-        panic!("{:?}", list.commands[2]);
-    };
-    assert_eq!(*color, theme.tab_selected);
+    // Chrome paints the active tab last, over its neighbors.
+    let rect = list
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            DrawCommand::RoundedRect { rect, color, .. } if *color == theme.tab_selected => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("the active tab");
     assert!(rect.y.0 + rect.height.0 >= 40.0);
     // No rule and no separator runs across the bottom of the row.
     for command in &list.commands {
@@ -921,32 +944,34 @@ fn strip_fills_only_its_row_and_the_active_tab_joins_the_text_area() {
 }
 
 #[test]
-fn plus_and_scroll_buttons_are_24_tall_on_the_tab_center() {
+fn plus_and_scroll_buttons_are_28_tall_at_the_tab_top() {
+    // Chrome's + is a 28 circle at the tab's top: 6 from the window's top, which is 5
+    // into a restored row that starts below the border.
     let mut s = strip(40, 500.0);
-    assert_eq!(s.plus_rect().y.0, 12.0);
-    assert_eq!(s.plus_rect().height.0, 24.0);
+    assert_eq!(s.plus_rect().y.0, 5.0);
+    assert_eq!(s.plus_rect().height.0, 28.0);
     let tree = s.widgets().unwrap();
     for name in ["Scroll tabs left", "Scroll tabs right", "New tab"] {
         let w = tree.children.iter().find(|w| w.name == name).unwrap();
-        assert_eq!((w.bounds.y.0, w.bounds.height.0), (12.0, 24.0), "{name}");
+        assert_eq!((w.bounds.y.0, w.bounds.height.0), (5.0, 28.0), "{name}");
     }
     s.set_maximized(true);
-    assert_eq!(s.plus_rect().y.0, 4.0);
+    assert_eq!(s.plus_rect().y.0, 6.0);
     let tree = s.widgets().unwrap();
     let w = tree
         .children
         .iter()
         .find(|w| w.name == "Scroll tabs left")
         .unwrap();
-    assert_eq!(w.bounds.y.0, 4.0);
+    assert_eq!(w.bounds.y.0, 6.0);
 }
 
 #[test]
 fn full_screen_uses_one_mode_for_drawing_and_hit_tests() {
     let mut s = strip(1, 800.0);
     s.set_frame_mode(FrameMode::FullScreen);
-    assert_eq!(s.row_height(), 32.0);
-    assert_eq!(s.hit_test(point(790.0, 36.0)), CaptionHit::None);
+    assert_eq!(s.row_height(), 40.0);
+    assert_eq!(s.hit_test(point(790.0, 44.0)), CaptionHit::None);
     assert_eq!(s.hit_test(point(790.0, 20.0)), CaptionHit::Close);
     assert!(
         draw(&s, ThemeKind::Light)
@@ -982,7 +1007,7 @@ fn display_list_visual_states() {
                     s.set_maximized(true);
                     s.layout(
                         Rect {
-                            height: Dip(32.0),
+                            height: Dip(40.0),
                             ..bounds(800.0)
                         },
                         &measure(),
@@ -1009,11 +1034,17 @@ fn press_changes_the_plus_without_prior_move() {
 }
 
 #[test]
-fn dirty_dot_uses_text_font() {
+fn dirty_dot_is_a_6_dip_circle_in_the_x_circle() {
     let mut s = strip(1, 800.0);
     s.tabs_mut()[0].dirty = true;
     let list = draw(&s, ThemeKind::Light);
-    assert!(list.commands.iter().any(|command| matches!(command, DrawCommand::TextRun { text, font, .. } if text == "•" && font == "Segoe UI")));
+    assert!(list.commands.iter().any(|command| matches!(command, DrawCommand::RoundedRect { rect, radius, .. } if rect.width.0 == 6.0 && rect.height.0 == 6.0 && radius.0 == 3.0)));
+    assert!(
+        !list
+            .commands
+            .iter()
+            .any(|command| matches!(command, DrawCommand::TextRun { text, .. } if text == "•"))
+    );
 }
 
 /// This test used to expect the token `Segoe Fluent Icons;10px`, which the real renderer
@@ -1032,12 +1063,9 @@ fn caption_icons_request_ten_pixel_font() {
             _ => None,
         })
         .collect();
-    for (id, size) in [
-        ("E921", 10.0),
-        ("E922", 10.0),
-        ("E8BB", 10.0),
-        ("E710", 12.0),
-    ] {
+    // The tab's X and the + are drawn lines, as Chrome's are, so only the window
+    // buttons are icons.
+    for (id, size) in [("E921", 10.0), ("E922", 10.0), ("E8BB", 10.0)] {
         assert!(sizes.contains(&(id.to_string(), size)), "{id} at {size}");
     }
     for command in &list.commands {
@@ -1046,7 +1074,7 @@ fn caption_icons_request_ten_pixel_font() {
         } = command
         {
             assert_eq!(font, "Segoe UI", "a family name only");
-            assert_eq!(font_size.0, 13.0);
+            assert_eq!(font_size.0, 12.0, "Chrome's 12");
         }
     }
 }
@@ -1055,14 +1083,19 @@ fn caption_icons_request_ten_pixel_font() {
 fn tokens_match_the_design_spec_and_the_theme() {
     let theme = Theme::new(ThemeKind::Light);
     let t = ShellTokens::from_theme(&theme);
-    assert_eq!(t.row_height, 40.0);
-    assert_eq!(t.max_row_height, 32.0);
-    assert_eq!(t.tab_height, theme.tab_height.0);
+    // 40 from the window's top, as Chrome's strip: 39 below a restored window's border.
+    assert_eq!(t.row_height, 39.0);
+    assert_eq!(t.max_row_height, 40.0);
+    // Chrome 158: a 34-high tab body, 10 top corners, 12 curves, 18 overlap.
+    assert_eq!(t.tab_height, 34.0);
+    assert_eq!(t.radius, 10.0);
+    assert_eq!(t.flare, 12.0);
+    assert_eq!(t.overlap, 18.0);
     assert_eq!(t.caption_width, theme.caption_button_width.0);
     assert_eq!(t.row, theme.tab_background);
     assert_eq!(t.active, theme.tab_selected);
-    assert_eq!(t.plus_width, 31.0);
-    assert_eq!(t.plus_height, 24.0);
+    assert_eq!(t.plus_width, 28.0);
+    assert_eq!(t.plus_height, 28.0);
 }
 
 #[test]
@@ -1134,7 +1167,8 @@ fn changing_tabs_during_a_press_asks_to_release_the_mouse() {
 fn a_dragged_tab_reaches_a_tab_that_is_scrolled_off() {
     let mut s = strip(20, 500.0);
     let id = s.tab_id(0).unwrap();
-    let x = s.tab_rects()[0].x.0 + 10.0;
+    // At Chrome's narrowest, most of the active tab is its X: press left of it.
+    let x = s.tab_rects()[0].x.0 + 2.0;
     down(&mut s, x, 20.0);
     let past = s.plus_rect().x.0 - 5.0;
     for _ in 0..19 {
@@ -1148,7 +1182,7 @@ fn a_dragged_tab_reaches_a_tab_that_is_scrolled_off() {
         "it stays in view"
     );
     // And back to the start, over the left scroll button.
-    let x = s.tab_rects()[19].x.0 + 10.0;
+    let x = s.tab_rects()[19].x.0 + 2.0;
     down(&mut s, x, 20.0);
     for _ in 0..19 {
         mv(&mut s, 5.0, 20.0);
@@ -1188,38 +1222,43 @@ fn hover_follows_the_tab_under_the_pointer_after_a_wheel_scroll() {
     );
 }
 
+/// Chrome cuts no title with an ellipsis: the whole title is drawn, clipped to its place,
+/// and its last 20 fade into the color under it. So no cut can split what shows as one
+/// character. This replaces a test of the ellipsis that came before.
 #[test]
-fn an_ellipsis_never_splits_what_shows_as_one_character() {
-    // Each character is 7 wide, so that the cut lands inside each cluster in turn.
+fn a_long_title_is_drawn_whole_and_fades_out_at_its_end() {
     let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
-    let flag = "\u{1f1fa}\u{1f1f8}";
-    let tone = "\u{1f44d}\u{1f3fd}";
-    let accent = "e\u{301}";
-    for (name, whole) in [
-        ("family", family),
-        ("flag", flag),
-        ("tone", tone),
-        ("accent", accent),
-    ] {
-        let title = whole.repeat(40);
-        for width in [
-            300.0, 320.0, 340.0, 360.0, 380.0, 400.0, 420.0, 440.0, 460.0, 480.0,
-        ] {
-            let mut s = TabStrip::new(vec![Tab::new(title.clone())]);
-            s.layout(bounds(width + 201.0), &measure());
-            let list = draw(&s, ThemeKind::Light);
-            let shown = list
-                .commands
-                .iter()
-                .find_map(|c| match c {
-                    DrawCommand::TextRun { text, .. } if text.ends_with('…') => {
-                        Some(text.trim_end_matches('…').to_string())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{name}: no ellipsis at {width}"));
-            assert_eq!(shown.len() % whole.len(), 0, "{name} at {width}: {shown:?}");
-        }
+    let title = family.repeat(40);
+    for width in [300.0, 380.0, 480.0] {
+        let mut s = TabStrip::new(vec![Tab::new(title.clone())]);
+        s.layout(bounds(width + 201.0), &measure());
+        let list = draw(&s, ThemeKind::Light);
+        let at = list
+            .commands
+            .iter()
+            .position(|c| matches!(c, DrawCommand::TextRun { text, .. } if *text == title))
+            .unwrap_or_else(|| panic!("the whole title at {width}"));
+        let DrawCommand::PushClip(clip) = list.commands[at - 1] else {
+            panic!("no clip before the title at {width}");
+        };
+        let under = Theme::new(ThemeKind::Light).tab_selected;
+        let fade: Vec<(Rect, u8)> = list.commands[at + 1..]
+            .iter()
+            .map_while(|c| match c {
+                DrawCommand::FillRect { rect, color }
+                    if (color.r, color.g, color.b) == (under.r, under.g, under.b) =>
+                {
+                    Some((*rect, color.a))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fade.len(), 20, "one step a pixel at 100%");
+        let end = clip.x.0 + clip.width.0;
+        assert_eq!(fade[0].0.x.0, end - 20.0);
+        assert_eq!(fade[19].0.x.0 + fade[19].0.width.0, end);
+        assert!(fade.windows(2).all(|w| w[0].1 < w[1].1), "it grows");
+        assert_eq!(list.commands[at + 21], DrawCommand::PopClip);
     }
 }
 
@@ -1294,7 +1333,11 @@ fn the_quick_tab_lookup_agrees_with_a_full_scan() {
                     .iter()
                     .position(|b| x >= b.x.0 && x < b.x.0 + b.width.0)
                     .map_or(CaptionHit::Drag, |i| {
-                        if x >= rects[i].x.0 + rects[i].width.0 - 32.0 {
+                        // Chrome's X: from 33 to 5 before the slot's end, on the active
+                        // tab or a tab with a slot of 90 or more.
+                        let shows_x = i == s.active() || rects[i].width.0 >= 90.0;
+                        let end = rects[i].x.0 + rects[i].width.0;
+                        if shows_x && x >= end - 33.0 && x < end - 5.0 {
                             CaptionHit::TabClose(i)
                         } else {
                             CaptionHit::Tab(i)
@@ -1351,16 +1394,24 @@ fn high_contrast_uses_terminals_own_window_button_glyphs() {
 fn the_plus_is_at_the_center_of_its_box() {
     let s = strip(1, 800.0);
     let list = draw(&s, ThemeKind::Light);
-    let at = list
+    let plus = s.plus_rect();
+    let (cx, cy) = (plus.x.0 + 14.0, plus.y.0 + 14.0);
+    // Chrome's + is a cross 10 long through the center of its 28 circle.
+    let lines: Vec<(Point, Point)> = list
         .commands
         .iter()
-        .find_map(|c| match c {
-            DrawCommand::Icon { icon_id, at, .. } if icon_id == "E710" => Some(at.x.0),
+        .filter_map(|c| match c {
+            DrawCommand::Line { from, to, .. } if from.x.0 >= plus.x.0 => Some((*from, *to)),
             _ => None,
         })
-        .unwrap();
-    // The fixed measurer gives one character 7 wide, and starts round to whole pixels.
-    assert_eq!(at, (s.plus_rect().x.0 + 15.5 - 3.5).round());
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            (point(cx - 5.0, cy), point(cx + 5.0, cy)),
+            (point(cx, cy - 5.0), point(cx, cy + 5.0)),
+        ]
+    );
 }
 
 #[test]
@@ -1370,7 +1421,7 @@ fn the_plus_hover_is_one_rounded_fill_of_its_whole_box() {
             .commands
             .iter()
             .filter_map(|c| match c {
-                DrawCommand::RoundedRect { rect, .. } if rect.width.0 == 31.0 => Some(*rect),
+                DrawCommand::RoundedRect { rect, .. } if rect.width.0 == 28.0 => Some(*rect),
                 _ => None,
             })
             .collect()
@@ -1391,12 +1442,17 @@ fn the_plus_sits_right_after_the_last_tab_and_the_row_past_it_drags() {
         assert!(!s.overflow(), "{count} tabs in {width}");
         let last = *s.tab_rects().last().unwrap();
         let plus = s.plus_rect();
-        assert_eq!(plus.x.0, last.x.0 + last.width.0, "{count} tabs in {width}");
-        assert_eq!(plus.width.0, 31.0, "only the + has a place");
+        // Chrome's + starts 6 past the last tab's body: 3 past its slot.
+        assert_eq!(
+            plus.x.0,
+            last.x.0 + last.width.0 + 3.0,
+            "{count} tabs in {width}"
+        );
+        assert_eq!(plus.width.0, 28.0, "only the + has a place");
         let y = plus.y.0 + plus.height.0 / 2.0;
-        assert_eq!(s.hit_test(point(plus.x.0 + 30.5, y)), CaptionHit::NewTab);
+        assert_eq!(s.hit_test(point(plus.x.0 + 27.5, y)), CaptionHit::NewTab);
         let minimize = width - 138.0;
-        let mut x = plus.x.0 + 31.0;
+        let mut x = plus.x.0 + 28.0;
         while x < minimize {
             assert_eq!(s.hit_test(point(x, y)), CaptionHit::Drag, "x {x}");
             x += 1.0;
@@ -1405,11 +1461,12 @@ fn the_plus_sits_right_after_the_last_tab_and_the_row_past_it_drags() {
 }
 
 #[test]
-fn with_overflow_the_plus_touches_the_window_buttons_and_nothing_overlaps() {
+fn with_overflow_the_plus_keeps_chromes_drag_place_and_nothing_overlaps() {
     let s = strip(40, 500.0);
     assert!(s.overflow());
     let plus = s.plus_rect();
-    assert_eq!(plus.x.0 + plus.width.0, 500.0 - 138.0);
+    // The + ends 56 before the window buttons, as in Chrome's widest row.
+    assert_eq!(plus.x.0 + plus.width.0, 500.0 - 138.0 - 56.0);
     let y = plus.y.0 + 12.0;
     assert_eq!(s.hit_test(point(plus.x.0 + 1.0, y)), CaptionHit::NewTab);
     assert_eq!(
@@ -1417,8 +1474,10 @@ fn with_overflow_the_plus_touches_the_window_buttons_and_nothing_overlaps() {
         CaptionHit::ScrollRight
     );
     assert_eq!(s.hit_test(point(500.0 - 137.0, y)), CaptionHit::Minimize);
-    // The exact seam: the last half dip of the + button, then the first dip of Minimize.
-    assert_eq!(s.hit_test(point(361.5, y)), CaptionHit::NewTab);
+    // The exact seams: the last half dip of the +, the drag place, then Minimize.
+    assert_eq!(s.hit_test(point(305.5, y)), CaptionHit::NewTab);
+    assert_eq!(s.hit_test(point(306.0, y)), CaptionHit::Drag);
+    assert_eq!(s.hit_test(point(361.5, y)), CaptionHit::Drag);
     assert_eq!(s.hit_test(point(362.0, y)), CaptionHit::Minimize);
 }
 
@@ -1837,4 +1896,154 @@ fn a_middle_release_with_no_press_belongs_to_whatever_is_under_it() {
     assert_eq!(middle_up(&mut s, first, 300.0).0, Handled::No);
     assert_eq!(middle_down(&mut s, first, 300.0).0, Handled::No);
     assert!(!s.holds_mouse(), "the text area owns this press");
+}
+
+#[test]
+fn a_hover_card_waits_as_long_as_chromes() {
+    // Chrome: 300 ms, plus 500 more the wider the tabs, plus 500 at full width.
+    assert_eq!(card_delay_ms(46.0), 300.0, "a tab 64 wide");
+    assert!(
+        (card_delay_ms(238.0) - 1300.0).abs() < 1e-9,
+        "a tab 256 wide"
+    );
+    let mid = card_delay_ms(120.0);
+    assert!(mid > 300.0 && mid < 800.0, "{mid}");
+}
+
+#[test]
+fn a_hover_card_is_for_the_tab_under_the_pointer_while_nothing_is_pressed() {
+    let mut s = strip(3, 800.0);
+    assert_eq!(s.card_target(), None);
+    let b = s.tab_rects()[1];
+    mv(&mut s, b.x.0 + 20.0, 20.0);
+    assert_eq!(s.card_target(), Some((s.tab_id(1).unwrap(), b)));
+    // On its X too.
+    mv(&mut s, b.x.0 + b.width.0 - 19.0, 20.0);
+    assert_eq!(s.card_target().map(|t| t.0), s.tab_id(1));
+    // Not over the + or the empty row.
+    let plus = s.plus_rect();
+    mv(&mut s, plus.x.0 + 10.0, 20.0);
+    assert_eq!(s.card_target(), None);
+    // Not while a press holds the mouse.
+    mv(&mut s, b.x.0 + 20.0, 20.0);
+    down(&mut s, b.x.0 + 20.0, 20.0);
+    assert_eq!(s.card_target(), None);
+    up(&mut s, b.x.0 + 20.0, 20.0);
+    // Not in a window in the background.
+    mv(&mut s, b.x.0 + 20.0, 20.0);
+    s.set_window_active(false);
+    assert_eq!(s.card_target(), None);
+}
+
+/// The center of the X a tab would have: Chrome's circle ends 20 before the tab view does.
+fn x_center(s: &TabStrip, i: usize) -> f32 {
+    let b = s.tab_rects()[i];
+    b.x.0 + b.width.0 - 19.0
+}
+fn six_dip_dots(list: &DisplayList) -> usize {
+    list.commands
+        .iter()
+        .filter(|command| matches!(command, DrawCommand::RoundedRect { rect, radius, .. } if rect.width.0 == 6.0 && rect.height.0 == 6.0 && radius.0 == 3.0))
+        .count()
+}
+
+#[test]
+fn a_narrow_background_tab_still_shows_its_unsaved_dot() {
+    let mut s = strip(12, 900.0);
+    assert!(s.tab_rects()[3].width.0 < 90.0, "too narrow for an X");
+    assert_eq!(six_dip_dots(&draw(&s, ThemeKind::Light)), 0);
+    s.tabs_mut()[3].dirty = true;
+    assert_eq!(six_dip_dots(&draw(&s, ThemeKind::Light)), 1);
+}
+
+#[test]
+fn a_second_click_on_a_narrow_tab_just_selected_does_not_close_it() {
+    let mut s = strip(12, 900.0);
+    let (x, y) = (x_center(&s, 3), 19.0);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::Tab(3), "no X yet");
+    down(&mut s, x, y);
+    up(&mut s, x, y);
+    assert_eq!(
+        s.take_events(),
+        vec![ShellEvent::SelectTab(s.tab_id(3).unwrap())]
+    );
+    s.select(s.tab_id(3).unwrap());
+    // A double click's second press lands where the active tab's X now is.
+    mv(&mut s, x + 1.0, y);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::Tab(3));
+    down(&mut s, x, y);
+    up(&mut s, x, y);
+    // A click on the active tab selects it again, which changes nothing.
+    assert!(
+        !s.take_events()
+            .iter()
+            .any(|e| matches!(e, ShellEvent::CloseTabRequested(_))),
+        "nothing closes"
+    );
+    // Once the pointer has left the tab, its X works.
+    let away = x_center(&s, 6);
+    mv(&mut s, away, y);
+    mv(&mut s, x, y);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::TabClose(3));
+}
+
+#[test]
+fn closing_by_mouse_keeps_the_next_x_under_the_pointer_when_widths_differ_by_a_pixel() {
+    // A room of 895 for 10 tabs: five of 90 and five of 89.
+    let mut s = strip(10, 1129.0);
+    let widths: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
+    assert_eq!(
+        widths,
+        [90.0, 90.0, 90.0, 90.0, 90.0, 89.0, 89.0, 89.0, 89.0, 89.0]
+    );
+    let (x, y) = (x_center(&s, 2), 19.0);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::TabClose(2));
+    let closed = s.tab_id(2).unwrap();
+    mv(&mut s, x, y);
+    down(&mut s, x, y);
+    up(&mut s, x, y);
+    assert_eq!(s.take_events(), vec![ShellEvent::CloseTabRequested(closed)]);
+    s.close(closed);
+    assert!(s.width_is_held());
+    assert_eq!(
+        s.hit_test(point(x, y)),
+        CaptionHit::TabClose(2),
+        "the next X is under it"
+    );
+    assert_eq!(s.tab_rects()[2].x.0 + s.tab_rects()[2].width.0, x + 19.0);
+}
+
+#[test]
+fn tab_key_skips_an_x_that_is_not_shown() {
+    let mut s = strip(12, 900.0);
+    s.set_focused(Some(CaptionHit::Tab(3)));
+    key(&mut s, VK_TAB, Modifiers::default());
+    assert_eq!(s.focused(), Some(CaptionHit::Tab(4)));
+    // The active tab shows its X, so it is a stop.
+    s.set_focused(Some(CaptionHit::Tab(0)));
+    key(&mut s, VK_TAB, Modifiers::default());
+    assert_eq!(s.focused(), Some(CaptionHit::TabClose(0)));
+}
+
+#[test]
+fn a_click_keeps_the_hover_card_away_until_the_pointer_moves_to_another_tab() {
+    let mut s = strip(3, 800.0);
+    let (first, second, y) = (
+        s.tab_rects()[1].x.0 + 20.0,
+        s.tab_rects()[2].x.0 + 20.0,
+        19.0,
+    );
+    mv(&mut s, first, y);
+    assert_eq!(s.card_target().map(|c| c.0), s.tab_id(1));
+    down(&mut s, first, y);
+    up(&mut s, first, y);
+    s.take_events();
+    mv(&mut s, first + 1.0, y);
+    assert_eq!(s.card_target(), None, "the click used the hover up");
+    mv(&mut s, second, y);
+    assert_eq!(s.card_target().map(|c| c.0), s.tab_id(2));
+    mv(&mut s, first, y);
+    assert_eq!(s.card_target().map(|c| c.0), s.tab_id(1), "a new visit");
+    s.block_card();
+    assert_eq!(s.card_target(), None, "a key or the wheel ends it too");
 }

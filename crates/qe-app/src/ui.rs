@@ -415,9 +415,15 @@ impl App {
     pub fn sync_tabs(&mut self, window: WindowId) {
         let want = self.store.tabs(window);
         let active = self.store.active_tab(window);
-        let titles: Vec<(String, bool)> = want
+        let titles: Vec<(String, bool, String)> = want
             .iter()
-            .map(|doc| (self.tab_title(*doc), self.store.is_dirty(*doc)))
+            .map(|doc| {
+                (
+                    self.tab_title(*doc),
+                    self.store.is_dirty(*doc),
+                    self.tab_detail(*doc),
+                )
+            })
             .collect();
         let Some(win) = self.windows.get_mut(&window) else {
             return;
@@ -437,7 +443,7 @@ impl App {
                 .collect();
             tabs.retain(|(doc, _)| want.contains(doc));
             // New tabs first: the last tab of a strip cannot close.
-            for (doc, (title, _)) in want.iter().zip(&titles) {
+            for (doc, (title, ..)) in want.iter().zip(&titles) {
                 if !tabs.iter().any(|(known, _)| known == doc) {
                     let id = strip.add_tab(Tab::new(title.clone()));
                     tabs.push((*doc, id));
@@ -448,7 +454,7 @@ impl App {
             for id in gone {
                 strip.close(id);
             }
-            for (at, (doc, (title, dirty))) in want.iter().zip(&titles).enumerate() {
+            for (at, (doc, (title, dirty, detail))) in want.iter().zip(&titles).enumerate() {
                 let Some((_, id)) = tabs.iter().find(|(known, _)| known == doc) else {
                     continue;
                 };
@@ -459,6 +465,7 @@ impl App {
                     let tab = &mut strip.tabs_mut()[index];
                     tab.title.clone_from(title);
                     tab.dirty = *dirty;
+                    tab.detail.clone_from(detail);
                 }
             }
             if let Some(active) = active
@@ -493,6 +500,17 @@ impl App {
         }
     }
 
+    /// The second line of a tab's hover card: the folder the file is in, where Chrome
+    /// shows the site.
+    pub fn tab_detail(&self, doc: DocId) -> String {
+        match self.store.path(doc) {
+            Some(path) => path
+                .parent()
+                .map_or_else(|| path.display().to_string(), |p| p.display().to_string()),
+            None => "Not saved".into(),
+        }
+    }
+
     pub fn update_window_title(&mut self, window: WindowId) {
         let Some(doc) = self.store.active_tab(window) else {
             return;
@@ -518,6 +536,7 @@ impl App {
         };
         let title = self.tab_title(doc);
         let dirty = self.store.is_dirty(doc);
+        let detail = self.tab_detail(doc);
         if let Some(win) = self.windows.get(&window)
             && let Some((_, id)) = win.tabs.iter().find(|(known, _)| *known == doc)
         {
@@ -527,6 +546,7 @@ impl App {
                     let tab = &mut strip.tabs_mut()[index];
                     tab.title = title;
                     tab.dirty = dirty;
+                    tab.detail = detail;
                 }
             });
             if let Err(e) = changed {

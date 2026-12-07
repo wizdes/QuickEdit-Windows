@@ -178,13 +178,17 @@ fn icons_and_text_sit_in_the_center_of_their_boxes() {
                         &format!("{name} {dpi} {maximized} {label}"),
                     );
                 }
-                // The tab's X in its close zone, on the active tab and on another.
-                let close = |i: usize| tree.children[i].children[0].bounds;
+                // The tab's X in its 16 circle, which Chrome centers 20 below the row's
+                // top, on the active tab and on another.
+                let close = |i: usize| {
+                    let b = tree.children[i].children[0].bounds;
+                    rect(b.x.0 + 6.0, b.y.0 + 6.0, 16.0, 16.0)
+                };
                 assert_centered(&image, close(0), active, scale, "active tab X");
                 assert_centered(&image, close(2), row, scale, "tab X");
-                // Tab text sits on the tab's vertical center.
+                // Tab text sits on the center of Chrome's 41-high strip.
                 let b = s.tab_rects()[0];
-                let text = rect(b.x.0 + 16.0, b.y.0, 100.0, b.height.0);
+                let text = rect(b.x.0 + 11.0, 0.0, 100.0, 41.0);
                 let area = device(text, scale);
                 let ink = ink_box(&image, area, active, 60).expect("tab text");
                 let center = (ink.1 + ink.3) as f32 / 2.0;
@@ -202,7 +206,9 @@ fn icons_and_text_sit_in_the_center_of_their_boxes() {
 fn plus_stays_inside_its_box() {
     for name in ["light", "dark", "contrast"] {
         let theme = theme_for(name);
-        for (maximized, y) in [(false, 12.0), (true, 4.0)] {
+        // Chrome's + is a 28 circle 6 below the window's top: 5 into a restored row,
+        // which starts below the border, and 6 into a maximized one.
+        for (maximized, y) in [(false, 5.0), (true, 6.0)] {
             let s = sample(name, maximized);
             assert_eq!(s.plus_rect().y.0, y);
             for dpi in [96, 144, 192] {
@@ -236,7 +242,7 @@ fn active_tab_joins_the_menu_bar_with_no_rule() {
             let image = render_strip(&s, &theme, dpi, WIDTH, HEIGHT);
             let x = (150.0 * scale) as u32;
             let bar = background(theme.tab_selected);
-            for y in [39.0, 40.0, 41.0, 47.0] {
+            for y in [38.0, 39.0, 41.0, 47.0] {
                 assert_eq!(
                     pixel(&image, x, (y * scale) as u32),
                     bar,
@@ -246,45 +252,43 @@ fn active_tab_joins_the_menu_bar_with_no_rule() {
             // The row color stops at the row: the next tab's bottom meets the bar.
             let other = (300.0 * scale) as u32;
             assert_eq!(
-                pixel(&image, other, (39.5 * scale) as u32),
+                pixel(&image, other, (38.5 * scale) as u32),
                 background(theme.tab_background)
             );
-            assert_eq!(pixel(&image, other, (40.5 * scale) as u32), bar);
-            // Top corners are round, and the tab's bottom corners are square.
+            assert_eq!(pixel(&image, other, (39.5 * scale) as u32), bar);
+            // Top corners are round, and the bottom corners curve out into the row, as
+            // Chrome's do: 12 wide, so the row shows above the curve and not at its foot.
             assert_eq!(
-                pixel(&image, 0, (8.0 * scale) as u32),
+                pixel(&image, (12.0 * scale) as u32, (7.0 * scale) as u32),
                 background(theme.tab_background),
                 "round top corner"
             );
             assert_eq!(
-                pixel(&image, 0, (39.5 * scale) as u32),
+                pixel(&image, (6.0 * scale) as u32, (38.5 * scale) as u32),
                 bar,
-                "square bottom"
+                "the curve's foot"
+            );
+            assert_eq!(
+                pixel(&image, (6.0 * scale) as u32, (29.0 * scale) as u32),
+                background(theme.tab_background),
+                "above the curve"
             );
         }
     }
 }
 
 #[test]
-fn tab_close_x_matches_the_window_close_x() {
-    // The same glyph at the same size has the same ink, so its strokes match.
+fn tab_close_x_is_chromes_8_by_8() {
+    // Chrome 158's X at 100% is ink 8 pixels wide and 8 high.
     let theme = theme_for("light");
     let mut s = sample("light", false);
     s.set_focused(None);
     let image = render_strip(&s, &theme, 96, WIDTH, HEIGHT);
     let tree = s.widgets().unwrap();
-    let window = tree
-        .children
-        .iter()
-        .find(|w| w.name == "Close window")
-        .unwrap()
-        .bounds;
     let tab = tree.children[2].children[0].bounds;
     let bg = background(theme.tab_background);
-    let a = ink_box(&image, device(window, 1.0), bg, 40).unwrap();
     let b = ink_box(&image, device(tab, 1.0), bg, 40).unwrap();
-    assert!((a.2 - a.0).abs_diff(b.2 - b.0) <= 1, "{a:?} {b:?}");
-    assert!((a.3 - a.1).abs_diff(b.3 - b.1) <= 1, "{a:?} {b:?}");
+    assert_eq!((b.2 - b.0, b.3 - b.1), (8, 8), "{b:?}");
 }
 
 #[test]
@@ -294,9 +298,10 @@ fn focus_outline_shows_in_pixels() {
     let before = render_strip(&s, &theme, 96, WIDTH, HEIGHT);
     s.set_focused(Some(CaptionHit::NewTab));
     let after = render_strip(&s, &theme, 96, WIDTH, HEIGHT);
+    // The ring follows the + circle: its top is at the circle's top.
     let plus = s.plus_rect();
-    let x = plus.x.0 as u32 + 10;
-    assert_ne!(pixel(&before, x, 12), pixel(&after, x, 12));
+    let (x, y) = ((plus.x.0 + 14.0) as u32, plus.y.0 as u32);
+    assert_ne!(pixel(&before, x, y), pixel(&after, x, y));
 }
 
 #[test]
@@ -331,7 +336,7 @@ fn plus_is_square_and_centered() {
             let s = sample(name, false);
             let image = render_strip(&s, &theme, dpi, WIDTH, HEIGHT);
             let plus = s.plus_rect();
-            let part = rect(plus.x.0, plus.y.0, 31.0, 24.0);
+            let part = rect(plus.x.0, plus.y.0, 28.0, 28.0);
             let area = device(part, scale);
             // ClearType smears ink sideways into red and blue, which is not the glyph's
             // shape, so this reads green alone, the middle of each pixel.
@@ -483,5 +488,95 @@ fn saved_images_of_the_active_tab_joining_the_bar() {
             // The same 1-in-10,000 allowance as the other saved images, for the same reason.
             assert!(far <= saved.len() / 10_000, "{}: {far}", path.display());
         }
+    }
+}
+
+/// The tab hover card: Chrome's title over its folder line, 256 wide.
+fn render_card(text: &qe_shell::CardText, name: &str, dpi: u32) -> Bitmap {
+    let scale = dpi as f32 / 96.0;
+    let theme = theme_for(name);
+    let contrast = (name == "contrast").then(contrast);
+    let (w, h) = qe_shell::card_size(text, &RealMeasurer);
+    let mut list = DisplayList::default();
+    qe_shell::draw_card(&mut list, text, &theme, contrast, &RealMeasurer, scale);
+    let mut renderer =
+        BitmapRenderer::new((w * scale).round() as u32, (h * scale).round() as u32).unwrap();
+    renderer.set_dpi(dpi).unwrap();
+    renderer
+        .set_text_settings(TextSettings::reference())
+        .unwrap();
+    renderer.begin_frame().unwrap();
+    renderer.draw(&list).unwrap();
+    renderer.end_frame().unwrap();
+    renderer.bitmap().unwrap()
+}
+
+#[test]
+fn saved_images_of_the_hover_card() {
+    let short = qe_shell::CardText {
+        title: "notes.txt".into(),
+        detail: "C:\\Users\\me\\Documents".into(),
+    };
+    let long = qe_shell::CardText {
+        title: "A very long file name that goes on past the edge of the card.txt".into(),
+        detail: "Not saved".into(),
+    };
+    for name in ["light", "dark", "contrast"] {
+        for dpi in [96, 192] {
+            for (kind, text) in [("short", &short), ("long", &long)] {
+                let image = render_card(text, name, dpi);
+                let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/images")
+                    .join(format!("hover-card-{kind}-{name}-{dpi}.png"));
+                if std::env::var_os("QE_SHELL_UPDATE_IMAGES").is_some() {
+                    std::fs::write(&path, encode_png(&image)).unwrap();
+                }
+                let saved = decode_own_png(&std::fs::read(&path).unwrap());
+                let current = raw_pixels(&image);
+                assert_eq!(saved.len(), current.len(), "{}", path.display());
+                // Same allowance as the row's pictures: DirectWrite moves a few glyph values.
+                let far = saved
+                    .iter()
+                    .zip(&current)
+                    .filter(|(a, b)| a.abs_diff(**b) > 3)
+                    .count();
+                assert!(
+                    far <= saved.len() / 10_000,
+                    "{} differs in {far} channels",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_active_tabs_curve_leaves_its_neighbors_hover_shape_whole() {
+    for name in ["light", "dark"] {
+        let theme = theme_for(name);
+        let mut s = sample(name, false);
+        // The tab right of the active one, under the pointer.
+        let b = s.tab_rects()[1];
+        s.handle(
+            &InputEvent {
+                time_us: 0,
+                kind: InputKind::MouseMove {
+                    at: Point {
+                        x: Dip(b.x.0 + b.width.0 / 2.0),
+                        y: Dip(b.y.0 + 10.0),
+                    },
+                },
+            },
+            &mut qe_api::ViewContext::default(),
+        );
+        let image = render_strip(&s, &theme, 96, WIDTH, HEIGHT);
+        // The hover shape starts 3 into the slot and ends 28 below the tab's top. Its
+        // lower left corner is round, but this pixel is inside it, and inside the
+        // active tab's right curve too.
+        let body = b.x.0 + 3.0;
+        let bottom = b.y.0 + 28.0;
+        let inside = pixel(&image, (body + 5.0) as u32, (bottom - 4.0) as u32);
+        let middle = pixel(&image, (body + 20.0) as u32, (bottom - 4.0) as u32);
+        assert_eq!(inside, middle, "{name}: the curve cut the hover shape");
     }
 }

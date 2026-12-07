@@ -89,6 +89,20 @@ fn text_x(list: &DisplayList, title: &str) -> Option<f32> {
         _ => None,
     })
 }
+/// Where the + is drawn: the start of its 10-long level line.
+fn plus_x(list: &DisplayList) -> f32 {
+    list.commands
+        .iter()
+        .find_map(|c| match c {
+            DrawCommand::Line { from, to, .. }
+                if from.y.0 == to.y.0 && (to.x.0 - from.x.0 - 10.0).abs() < 0.001 =>
+            {
+                Some(from.x.0)
+            }
+            _ => None,
+        })
+        .expect("the +")
+}
 fn opacity(list: &DisplayList) -> Option<f32> {
     list.commands.iter().find_map(|c| match c {
         DrawCommand::PushOpacity(a) => Some(*a),
@@ -278,18 +292,24 @@ fn a_new_tab_fades_in_83_ms_with_its_text_at_once_and_the_plus_slides() {
         assert_eq!(s.active(), 2, "final from the first moment");
         // No wait: the text is there at time 0.
         assert!(text_x(&draw(&s, kind), "New").is_some());
-        // Its X waits for the + to pass, so that the two never cross.
-        let x_icons = |list: &DisplayList| {
+        // Its X waits for the + to pass, so that the two never cross. A tab's X is two
+        // crossed lines, as Chrome's is.
+        let tab_xs = |list: &DisplayList| {
             list.commands
                 .iter()
-                .filter(|c| matches!(c, DrawCommand::Icon { icon_id, .. } if icon_id == "E8BB"))
+                .filter(|c| {
+                    matches!(c, DrawCommand::Line { from, to, .. } if from.x.0 != to.x.0 && from.y.0 != to.y.0)
+                })
                 .count()
+                / 2
         };
-        let window_close = 1;
-        assert_eq!(x_icons(&draw(&s, kind)), 2 + window_close);
+        assert_eq!(tab_xs(&draw(&s, kind)), 2);
+        // The active tab's body is its slot less 3 on each side.
         let fill_alpha = |list: &DisplayList, b: Rect| {
             list.commands.iter().find_map(|c| match c {
-                DrawCommand::RoundedRect { rect, color, .. } if rect.x.0 == b.x.0 => Some(color.a),
+                DrawCommand::RoundedRect { rect, color, .. } if rect.x.0 == b.x.0 + 3.0 => {
+                    Some(color.a)
+                }
                 _ => None,
             })
         };
@@ -301,28 +321,10 @@ fn a_new_tab_fades_in_83_ms_with_its_text_at_once_and_the_plus_slides() {
         let half = fill_alpha(&list, b).unwrap();
         assert!(half.abs_diff(whole / 2) <= 1, "{half}");
         assert!(text_x(&list, "New").is_some());
-        let drawn_plus = list
-            .commands
-            .iter()
-            .filter_map(|c| match c {
-                DrawCommand::Icon { at, icon_id, .. } if icon_id == "E710" => Some(at.x.0),
-                _ => None,
-            })
-            .next()
-            .unwrap();
+        let drawn_plus = plus_x(&list);
         let moved = slid(plus, end_plus, OPEN_FADE_MS / 2.0) - plus;
-        let at_start = {
-            let c = moving_strip(2, &Clock::manual());
-            draw(&c, kind)
-                .commands
-                .iter()
-                .find_map(|c| match c {
-                    DrawCommand::Icon { at, icon_id, .. } if icon_id == "E710" => Some(at.x.0),
-                    _ => None,
-                })
-                .unwrap()
-        };
-        // Icons start on a whole pixel, in both places, so this can be off by one.
+        let at_start = plus_x(&draw(&moving_strip(2, &Clock::manual()), kind));
+        // The + is two lines with no rounding, so only float error remains.
         assert!(
             (drawn_plus - (at_start + moved)).abs() <= 1.0,
             "{drawn_plus}, from {at_start} by {moved}"
@@ -333,7 +335,7 @@ fn a_new_tab_fades_in_83_ms_with_its_text_at_once_and_the_plus_slides() {
         );
         step(&mut s, &clock, SLIDE_MS);
         assert!(!s.is_moving());
-        assert_eq!(x_icons(&draw(&s, kind)), 3 + window_close);
+        assert_eq!(tab_xs(&draw(&s, kind)), 3);
     }
 }
 
@@ -342,10 +344,19 @@ fn other_tabs_slide_during_a_drag_and_hit_tests_stay_final_so_the_drag_does_not_
     for kind in [ThemeKind::Light, ThemeKind::Dark] {
         let clock = Clock::manual();
         let mut s = moving_strip(4, &clock);
-        let (w, y) = (s.tab_width(), 20.0);
-        press(&mut s, w / 2.0, y, MouseButton::Left);
+        // Chrome's slots start 9 in, and their widths can differ by a pixel.
+        let slots = s.tab_rects().to_vec();
+        let (first, second) = (slots[0], slots[1]);
+        let y = 20.0;
+        press(
+            &mut s,
+            first.x.0 + first.width.0 / 2.0,
+            y,
+            MouseButton::Left,
+        );
         // Over Tab 1: it trades places with Tab 0, and only Tab 1 slides.
-        event(&mut s, InputKind::MouseMove { at: at(w * 1.5, y) });
+        let over = second.x.0 + second.width.0 / 2.0;
+        event(&mut s, InputKind::MouseMove { at: at(over, y) });
         assert_eq!(s.tabs()[1].title, "Tab 0", "the order is final at once");
         let inset = text_x(&draw(&s, kind), "Tab 3").unwrap() - s.tab_rects()[3].x.0;
         assert!(s.is_moving());
@@ -353,12 +364,12 @@ fn other_tabs_slide_during_a_drag_and_hit_tests_stay_final_so_the_drag_does_not_
         let list = draw(&s, kind);
         close_enough(
             text_x(&list, "Tab 1").unwrap(),
-            slid(w, 0.0, 40.0) + inset,
+            slid(second.x.0, first.x.0, 40.0) + inset,
             "the other tab slides",
         );
         close_enough(
             text_x(&list, "Tab 0").unwrap(),
-            w + inset,
+            second.x.0 + inset,
             "the tab in hand is where the hand is",
         );
         if kind == ThemeKind::Light {
@@ -367,8 +378,9 @@ fn other_tabs_slide_during_a_drag_and_hit_tests_stay_final_so_the_drag_does_not_
             check_picture(&picture(&s, kind), "motion-reorder-mid-dark");
         }
         // The hit test says the final place, so a small move does not swap back.
-        assert_eq!(s.hit_test(at(w * 1.5, y)), CaptionHit::Tab(1));
-        event(&mut s, InputKind::MouseMove { at: at(w * 1.4, y) });
+        assert_eq!(s.hit_test(at(over, y)), CaptionHit::Tab(1));
+        let back = second.x.0 + second.width.0 * 0.4;
+        event(&mut s, InputKind::MouseMove { at: at(back, y) });
         assert_eq!(s.tabs()[1].title, "Tab 0", "no shake");
         step(&mut s, &clock, 40.0 + SLIDE_MS);
         assert!(!s.is_moving());
@@ -596,16 +608,22 @@ fn widths_stay_during_a_close_by_mouse_until_the_pointer_leaves_with_motion_off_
         let mut s = narrow_strip(8);
         let width = s.tab_width();
         assert!(width < 240.0);
+        // Each tab keeps its own whole width, as Chrome's do: the closed tab's goes.
+        let mut widths: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
         let (x, y) = x_of(&s, 1);
         click(&mut s, x, y, button);
         assert_eq!(s.tabs().len(), 7);
-        assert_eq!(s.tab_width(), width, "the width holds");
+        widths.remove(1);
+        let now: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
+        assert_eq!(now, widths, "the widths hold");
         assert!(s.width_is_held());
         // The same place closes the next tab, again and again.
         for count in [6, 5] {
             click(&mut s, x, y, button);
             assert_eq!(s.tabs().len(), count);
-            assert_eq!(s.tab_width(), width);
+            widths.remove(1);
+            let now: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
+            assert_eq!(now, widths);
         }
         let plus_held = s.plus_rect().x.0;
         // The pointer leaves.
@@ -714,13 +732,16 @@ fn a_click_whose_pointer_has_left_by_the_close_has_no_hold() {
 fn closing_the_rightmost_tab_lets_the_tabs_grow_and_keeps_the_right_end_in_place() {
     let mut s = narrow_strip(8);
     let width = s.tab_width();
-    let end = s.tab_rects()[7].x.0 + width;
+    // Chrome's widths are whole pixels, with the pixels left over on the first tabs, so
+    // the last tab's own width gives the row's end.
+    let end = s.tab_rects()[7].x.0 + s.tab_rects()[7].width.0;
     let (x, y) = x_of(&s, 7);
     click(&mut s, x, y, MouseButton::Left);
     assert_eq!(s.tabs().len(), 7);
     let grown = s.tab_width();
     close_enough(grown, width * 8.0 / 7.0, "the width grows");
-    close_enough(s.tab_rects()[6].x.0 + grown, end, "the right end stays");
+    let last = s.tab_rects()[6];
+    close_enough(last.x.0 + last.width.0, end, "the right end stays");
     // The new last tab's X is under the pointer, so a second click closes it.
     click(&mut s, x, y, MouseButton::Left);
     assert_eq!(s.tabs().len(), 6);
@@ -728,7 +749,7 @@ fn closing_the_rightmost_tab_lets_the_tabs_grow_and_keeps_the_right_end_in_place
     while s.tabs().len() > 1 {
         let (x, y) = x_of(&s, s.tabs().len() - 1);
         click(&mut s, x, y, MouseButton::Left);
-        assert!(s.tab_width() <= 240.0);
+        assert!(s.tab_width() <= 238.0);
     }
     assert!(!s.width_is_held());
 }
@@ -948,7 +969,8 @@ fn repeated_clicks_by_real_posted_messages_hit_the_next_x_under_the_hold() {
             (WM_MBUTTONDOWN, WM_MBUTTONUP),
         ] {
             let f = fixture(motion);
-            f.tabs(8);
+            // Chrome hides the X of a tab under 108 wide that is not active: 6 tabs fit wider.
+            f.tabs(6);
             let width = f.window.with_strip(|s| s.tab_width()).unwrap();
             assert!(width < 240.0, "{width}");
             let (x, y) = f
@@ -968,7 +990,7 @@ fn repeated_clicks_by_real_posted_messages_hit_the_next_x_under_the_hold() {
             for round in 1..=4_usize {
                 f.post_click(down, up, x, y);
                 f.answer_closes();
-                assert_eq!(f.count(), 8 - round, "round {round}");
+                assert_eq!(f.count(), 6 - round, "round {round}");
                 assert_eq!(f.window.with_strip(|s| s.tab_width()).unwrap(), width);
                 // Each click closed the tab that came under the pointer, in order.
                 assert_eq!(
@@ -992,7 +1014,8 @@ fn repeated_clicks_by_real_posted_messages_hit_the_next_x_under_the_hold() {
 #[test]
 fn a_fast_second_click_during_the_slide_still_closes_the_next_tab() {
     let f = fixture(Some(true));
-    f.tabs(8);
+    // Chrome hides the X of a tab under 108 wide that is not active: 6 tabs fit wider.
+    f.tabs(6);
     let (x, y) = f
         .window
         .with_strip(|s| {
@@ -1003,7 +1026,7 @@ fn a_fast_second_click_during_the_slide_still_closes_the_next_tab() {
     f.window.set_test_cursor(Some((x, y))).unwrap();
     f.post_click(WM_LBUTTONDOWN, WM_LBUTTONUP, x, y);
     f.answer_closes();
-    assert_eq!(f.count(), 7);
+    assert_eq!(f.count(), 5);
     for ms in [1.0, 16.0, 40.0, 60.0, 100.0] {
         // A copy of the moment: how far the slide has come when the click arrives.
         f.window
@@ -1614,7 +1637,8 @@ fn a_jump_after_a_menu_closed_by_keys_keeps_the_hover_too() {
 fn the_hold_survives_the_old_notice_on_the_empty_row_and_ends_at_the_window_buttons() {
     let f = fixture(Some(true));
     f.by_hand();
-    f.tabs(8);
+    // Chrome hides the X of a tab under 108 wide that is not active: 6 tabs fit wider.
+    f.tabs(6);
     let width = f.window.with_strip(|s| s.tab_width()).unwrap();
     let x = f.find(CaptionHit::TabClose(1));
     f.window.set_test_cursor(Some(x)).unwrap();
@@ -1942,7 +1966,8 @@ fn a_middle_press_released_outside_the_row_ends_the_hold() {
 fn the_leave_notice_is_armed_again_when_a_hold_starts_and_after_a_press_used_it_up() {
     let f = fixture(Some(true));
     f.by_hand();
-    f.tabs(8);
+    // Chrome hides the X of a tab under 108 wide that is not active: 6 tabs fit wider.
+    f.tabs(6);
     let x = f.find(CaptionHit::TabClose(1));
     f.window.set_test_cursor(Some(x)).unwrap();
     f.post_click(WM_LBUTTONDOWN, WM_LBUTTONUP, x.0, x.1);
@@ -1984,7 +2009,8 @@ fn a_key_or_a_press_after_an_unanswered_x_click_means_the_later_close_has_no_hol
     let keys_or_press: [(u32, usize); 2] = [(WM_KEYDOWN, 0x12), (WM_RBUTTONDOWN, 2)];
     for (msg, w) in keys_or_press {
         let f = fixture(Some(true));
-        f.tabs(8);
+        // Chrome hides the X of a tab under 108 wide that is not active: 6 tabs fit wider.
+        f.tabs(6);
         let x = f.find(CaptionHit::TabClose(1));
         f.window.set_test_cursor(Some(x)).unwrap();
         f.post_click(WM_LBUTTONDOWN, WM_LBUTTONUP, x.0, x.1);
@@ -2007,7 +2033,8 @@ fn a_key_or_a_press_after_an_unanswered_x_click_means_the_later_close_has_no_hol
 #[test]
 fn a_key_that_reaches_only_a_menu_after_an_unanswered_x_click_means_no_hold() {
     let f = fixture(Some(true));
-    f.tabs(8);
+    // Chrome hides the X of a tab under 108 wide that is not active: 6 tabs fit wider.
+    f.tabs(6);
     let x = f.find(CaptionHit::TabClose(1));
     f.window.set_test_cursor(Some(x)).unwrap();
     f.post_click(WM_LBUTTONDOWN, WM_LBUTTONUP, x.0, x.1);
@@ -2065,7 +2092,8 @@ fn narrow_moving_strip(count: usize, clock: &Clock) -> TabStrip {
 
 fn hold_then_menu(f: &Fix) {
     f.by_hand();
-    f.tabs(8);
+    // Chrome hides the X of a tab under 108 wide that is not active: 6 tabs fit wider.
+    f.tabs(6);
     let x = f.find(CaptionHit::TabClose(1));
     f.window.set_test_cursor(Some(x)).unwrap();
     f.post_click(WM_LBUTTONDOWN, WM_LBUTTONUP, x.0, x.1);
@@ -2117,6 +2145,10 @@ fn a_menu_dismissed_by_another_app_leaves_no_stale_pointer_for_the_blur() {
 }
 
 // ---- S3 and S4: no click closes a tab that no one aimed at. ----
+//
+// With arrows, every tab is at Chrome's narrowest, where only the active tab shows an X.
+// So these tests close by middle click, which takes the same hold and keeps the next tab
+// under the pointer as the X once did.
 
 /// The fewest tabs that overflow the row, so that one close ends the overflow.
 fn just_overflowing() -> TabStrip {
@@ -2145,21 +2177,23 @@ fn wheel_right(s: &mut TabStrip, notches: i32) {
 fn ids_of(s: &TabStrip) -> Vec<qe_shell::TabId> {
     s.tabs().iter().map(Tab::id).collect()
 }
-/// Under the pointer now: the X of this tab.
-fn x_of_is_under(s: &TabStrip, x: f32, y: f32, id: qe_shell::TabId) {
+/// Under the pointer now: this tab.
+fn tab_is_under(s: &TabStrip, x: f32, y: f32, id: qe_shell::TabId) {
     match s.hit_test(at(x, y)) {
-        CaptionHit::TabClose(i) => assert_eq!(s.tab_id(i), Some(id), "the X of another tab"),
-        other => panic!("{other:?} is under the pointer, and the next X should be"),
+        CaptionHit::Tab(i) | CaptionHit::TabClose(i) => {
+            assert_eq!(s.tab_id(i), Some(id), "another tab")
+        }
+        other => panic!("{other:?} is under the pointer, and the next tab should be"),
     }
 }
-/// Which visible tab comes last, by final place, before the X buttons.
-fn visible_x(s: &TabStrip, index: usize) -> (f32, f32) {
+/// The middle of a tab that shows whole, to middle-click.
+fn visible_tab(s: &TabStrip, index: usize) -> (f32, f32) {
     let b = s.tab_rects()[index];
     assert!(
         b.x.0 >= 0.0 && b.x.0 + b.width.0 <= 1000.0,
         "{index} is off"
     );
-    x_of(s, index)
+    (b.x.0 + b.width.0 / 2.0, b.y.0 + 10.0)
 }
 
 #[test]
@@ -2170,21 +2204,21 @@ fn a_close_by_mouse_that_ends_the_overflow_keeps_the_row_until_the_pointer_leave
     let count = s.tabs().len();
     let ids = ids_of(&s);
     let index = count - 3;
-    let (x, y) = visible_x(&s, index);
+    let (x, y) = visible_tab(&s, index);
     let slot = s.tab_rects()[index];
-    click(&mut s, x, y, MouseButton::Left);
+    click(&mut s, x, y, MouseButton::Middle);
     assert_eq!(s.tabs().len(), count - 1);
     assert_eq!(s.tab_rects()[index].x.0, slot.x.0, "the row moved");
-    x_of_is_under(&s, x, y, ids[index + 1]);
+    tab_is_under(&s, x, y, ids[index + 1]);
     assert!(s.width_is_held());
-    click(&mut s, x, y, MouseButton::Left);
+    click(&mut s, x, y, MouseButton::Middle);
     assert_eq!(s.tabs().len(), count - 2);
-    x_of_is_under(&s, x, y, ids[index + 2]);
+    tab_is_under(&s, x, y, ids[index + 2]);
     // The pointer leaves: the row settles with no arrows.
     s.pointer_left(&mut ViewContext::default());
     assert!(!s.width_is_held());
     assert!(!s.overflow());
-    assert!(s.tab_rects()[0].x.0 <= 1.0, "{:?}", s.tab_rects()[0]);
+    assert_eq!(s.tab_rects()[0].x.0, 9.0, "{:?}", s.tab_rects()[0]);
 }
 
 #[test]
@@ -2194,19 +2228,19 @@ fn a_close_by_mouse_with_the_active_tab_scrolled_off_does_not_move_the_row() {
     s.select(ids[0]);
     wheel_right(&mut s, 12);
     let index = 16;
-    let (x, y) = visible_x(&s, index);
+    let (x, y) = visible_tab(&s, index);
     let slot = s.tab_rects()[index];
-    click(&mut s, x, y, MouseButton::Left);
+    click(&mut s, x, y, MouseButton::Middle);
     assert_eq!(s.tabs().len(), 39);
     assert_eq!(s.tab_rects()[index].x.0, slot.x.0, "the row moved");
-    x_of_is_under(&s, x, y, ids[index + 1]);
+    tab_is_under(&s, x, y, ids[index + 1]);
     assert_eq!(
         s.tab_id(s.active()),
         Some(ids[0]),
         "the same tab stays active"
     );
-    click(&mut s, x, y, MouseButton::Left);
-    x_of_is_under(&s, x, y, ids[index + 2]);
+    click(&mut s, x, y, MouseButton::Middle);
+    tab_is_under(&s, x, y, ids[index + 2]);
     // The same close by key still shows the active tab.
     let mut s = narrow_strip(40);
     let ids = ids_of(&s);
@@ -2223,17 +2257,17 @@ fn a_close_by_mouse_at_the_end_of_the_scroll_keeps_the_next_x_under_the_pointer(
     wheel_right(&mut s, 60);
     let last = s.tab_rects().len() - 1;
     let index = last - 3;
-    let (x, y) = visible_x(&s, index);
-    click(&mut s, x, y, MouseButton::Left);
-    x_of_is_under(&s, x, y, ids[index + 1]);
+    let (x, y) = visible_tab(&s, index);
+    click(&mut s, x, y, MouseButton::Middle);
+    tab_is_under(&s, x, y, ids[index + 1]);
     assert!(s.width_is_held());
     // The rightmost tab: the row keeps its right end, and the new last X comes under it.
     let mut s = narrow_strip(40);
     let ids = ids_of(&s);
     wheel_right(&mut s, 60);
-    let (x, y) = visible_x(&s, 39);
-    click(&mut s, x, y, MouseButton::Left);
-    x_of_is_under(&s, x, y, ids[38]);
+    let (x, y) = visible_tab(&s, 39);
+    click(&mut s, x, y, MouseButton::Middle);
+    tab_is_under(&s, x, y, ids[38]);
 }
 
 #[test]
@@ -2241,8 +2275,8 @@ fn a_held_row_lets_go_when_a_tab_off_the_view_is_selected_by_key() {
     let mut s = just_overflowing();
     wheel_right(&mut s, 1);
     let index = s.tabs().len() - 3;
-    let (x, y) = visible_x(&s, index);
-    click(&mut s, x, y, MouseButton::Left);
+    let (x, y) = visible_tab(&s, index);
+    click(&mut s, x, y, MouseButton::Middle);
     assert!(s.width_is_held());
     s.select(s.tab_id(0).unwrap());
     assert!(s.tab_rects()[0].x.0 >= 0.0);
@@ -2343,8 +2377,8 @@ fn kept_row() -> (TabStrip, f32, f32) {
     let mut s = narrow_strip(40);
     wheel_right(&mut s, 60);
     let index = s.tabs().len() - 4;
-    let (x, y) = visible_x(&s, index);
-    click(&mut s, x, y, MouseButton::Left);
+    let (x, y) = visible_tab(&s, index);
+    click(&mut s, x, y, MouseButton::Middle);
     assert!(s.width_is_held());
     (s, x, y)
 }
@@ -2361,12 +2395,15 @@ fn a_kept_row_never_shows_no_tabs_and_never_takes_the_selected_tab_out_of_view()
     s.select(ids[39]);
     wheel_right(&mut s, 60);
     let index = in_view(&s)[0];
-    let (x, y) = visible_x(&s, index);
+    let (x, y) = visible_tab(&s, index);
     for round in 0..30 {
-        if !matches!(s.hit_test(at(x, y)), CaptionHit::TabClose(_)) {
+        if !matches!(
+            s.hit_test(at(x, y)),
+            CaptionHit::Tab(_) | CaptionHit::TabClose(_)
+        ) {
             break;
         }
-        click(&mut s, x, y, MouseButton::Left);
+        click(&mut s, x, y, MouseButton::Middle);
         assert!(!in_view(&s).is_empty(), "round {round}: no tabs show");
         assert!(
             s.tab_shows_whole(s.active()),
@@ -2384,12 +2421,15 @@ fn a_kept_row_with_the_selected_tab_scrolled_away_still_shows_some_tab() {
     s.select(ids[0]);
     wheel_right(&mut s, 60);
     let index = in_view(&s)[0];
-    let (x, y) = visible_x(&s, index);
+    let (x, y) = visible_tab(&s, index);
     for round in 0..30 {
-        if !matches!(s.hit_test(at(x, y)), CaptionHit::TabClose(_)) {
+        if !matches!(
+            s.hit_test(at(x, y)),
+            CaptionHit::Tab(_) | CaptionHit::TabClose(_)
+        ) {
             break;
         }
-        click(&mut s, x, y, MouseButton::Left);
+        click(&mut s, x, y, MouseButton::Middle);
         assert!(!in_view(&s).is_empty(), "round {round}: no tabs show");
     }
 }
@@ -2429,8 +2469,8 @@ fn a_new_frame_mode_ends_a_kept_row_for_good() {
     let mut s = just_overflowing();
     wheel_right(&mut s, 1);
     let index = s.tabs().len() - 3;
-    let (x, y) = visible_x(&s, index);
-    click(&mut s, x, y, MouseButton::Left);
+    let (x, y) = visible_tab(&s, index);
+    click(&mut s, x, y, MouseButton::Middle);
     assert!(s.width_is_held());
     s.set_maximized(true);
     assert!(!s.width_is_held());
@@ -2543,3 +2583,156 @@ fn middle_click_still_closes_tab_with_hidden_x() {
             .contains(&ShellEvent::CloseTabRequested(new))
     );
 }
+
+#[test]
+fn a_hover_card_waits_like_chromes_then_follows_the_pointer_from_tab_to_tab() {
+    let f = fixture(Some(false));
+    // A hidden window gets a leave notice at once; the test sends its own.
+    f.window.set_leave_by_test(true).unwrap();
+    f.tabs(3);
+    let ids: Vec<_> = f
+        .window
+        .with_strip(|s| s.tabs().iter().map(Tab::id).collect())
+        .unwrap();
+    let (first, second, y, slot) = f
+        .window
+        .with_strip(|s| {
+            let r = s.tab_rects().to_vec();
+            // Tests never take focus; a card shows only on the active window.
+            s.set_window_active(true);
+            s.tabs_mut()[1].detail = "C:\\Notes".into();
+            (
+                (r[1].x.0 + 20.0) as i32,
+                (r[2].x.0 + 20.0) as i32,
+                (r[1].y.0 + 10.0) as i32,
+                r[1],
+            )
+        })
+        .unwrap();
+    f.window.set_test_cursor(Some((first, y))).unwrap();
+    f.post(WM_MOUSEMOVE, 0, pack(first, y));
+    pump();
+    assert_eq!(f.window.hover_card().unwrap(), None, "it waits first");
+    assert_eq!(f.window.hover_card_waiting().unwrap(), Some(ids[1]));
+    f.window.hover_card_tick().unwrap();
+    let (tab, text) = f
+        .window
+        .hover_card()
+        .unwrap()
+        .expect("a card after the wait");
+    assert_eq!(tab, ids[1]);
+    assert_eq!(text.title, "Tab 1");
+    assert_eq!(text.detail, "C:\\Notes");
+    // Chrome's card is 256 wide and starts at the tab's left edge, under the strip.
+    let card = f.window.hover_card_bounds().unwrap().unwrap();
+    assert_eq!(card.right - card.left, 256);
+    let mut origin = POINT { x: 0, y: 0 };
+    let _ = unsafe { ClientToScreen(f.hwnd(), &mut origin) };
+    assert_eq!(card.left - origin.x, (slot.x.0 - 9.0) as i32);
+    assert_eq!(card.top - origin.y, 41);
+    // The next tab takes the card at once, with no second wait.
+    f.window.set_test_cursor(Some((second, y))).unwrap();
+    f.post(WM_MOUSEMOVE, 0, pack(second, y));
+    pump();
+    assert_eq!(f.window.hover_card().unwrap().map(|c| c.0), Some(ids[2]));
+    // A press ends it.
+    f.post(WM_LBUTTONDOWN, 1, pack(second, y));
+    pump();
+    assert_eq!(f.window.hover_card().unwrap(), None);
+    f.post(WM_LBUTTONUP, 0, pack(second, y));
+    pump();
+    // Leaving the row ends it too.
+    f.window.set_test_cursor(Some((first, y))).unwrap();
+    f.post(WM_MOUSEMOVE, 0, pack(first, y));
+    pump();
+    f.window.hover_card_tick().unwrap();
+    assert!(f.window.hover_card().unwrap().is_some());
+    f.window.set_test_cursor(None).unwrap();
+    f.post(WM_MOUSELEAVE, 0, 0);
+    pump();
+    assert_eq!(f.window.hover_card().unwrap(), None);
+}
+
+/// A fixture with three tabs, the row active and leave notices sent by the test, and the
+/// point to hover on each tab.
+fn card_fixture() -> (Fix, Vec<TabId>, Vec<(i32, i32)>) {
+    let f = fixture(Some(false));
+    f.window.set_leave_by_test(true).unwrap();
+    f.tabs(3);
+    let (ids, points) = f
+        .window
+        .with_strip(|s| {
+            s.set_window_active(true);
+            let ids: Vec<TabId> = s.tabs().iter().map(Tab::id).collect();
+            let points = s
+                .tab_rects()
+                .iter()
+                .map(|r| ((r.x.0 + 20.0) as i32, (r.y.0 + 10.0) as i32))
+                .collect();
+            (ids, points)
+        })
+        .unwrap();
+    (f, ids, points)
+}
+impl Fix {
+    fn move_to(&self, (x, y): (i32, i32)) {
+        self.window.set_test_cursor(Some((x, y))).unwrap();
+        self.post(WM_MOUSEMOVE, 0, pack(x, y));
+        pump();
+    }
+    fn card_tab(&self) -> Option<TabId> {
+        self.window.hover_card().unwrap().map(|c| c.0)
+    }
+}
+
+#[test]
+fn a_hover_card_comes_back_at_once_only_within_300_ms_of_leaving() {
+    let (f, ids, at) = card_fixture();
+    let empty = (at[2].0 + 300, at[2].1);
+    f.move_to(at[1]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[1]));
+    f.move_to(empty);
+    assert_eq!(f.card_tab(), None);
+    f.clock.set_ms(T0 + 299.0);
+    f.move_to(at[2]);
+    assert_eq!(f.card_tab(), Some(ids[2]), "back within 300 ms: no wait");
+    f.move_to(empty);
+    f.clock.set_ms(T0 + 299.0 + 301.0);
+    f.move_to(at[1]);
+    assert_eq!(f.card_tab(), None, "later: it waits again");
+    assert_eq!(f.window.hover_card_waiting().unwrap(), Some(ids[1]));
+}
+
+#[test]
+fn a_click_a_key_or_a_menu_puts_the_hover_card_away_until_another_tab() {
+    let (f, ids, at) = card_fixture();
+    f.move_to(at[1]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[1]));
+    // A click: the card does not come back on the same tab, at once or later.
+    f.post(WM_LBUTTONDOWN, 1, pack(at[1].0, at[1].1));
+    f.post(WM_LBUTTONUP, 0, pack(at[1].0, at[1].1));
+    pump();
+    f.move_to((at[1].0 + 1, at[1].1));
+    assert_eq!(f.card_tab(), None);
+    assert_eq!(f.window.hover_card_waiting().unwrap(), None);
+    // Another tab gets one.
+    f.move_to(at[2]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[2]));
+    // A key.
+    f.post(WM_KEYDOWN, 0x10, 1);
+    pump();
+    assert_eq!(f.card_tab(), None);
+    f.move_to((at[2].0 + 1, at[2].1));
+    assert_eq!(f.card_tab(), None);
+    // An open menu.
+    f.move_to(at[0]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[0]));
+    f.window.open_menu(model(), anchor()).unwrap();
+    assert_eq!(f.card_tab(), None);
+}
+
+use qe_shell::TabId;

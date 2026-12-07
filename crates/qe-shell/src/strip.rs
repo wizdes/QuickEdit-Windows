@@ -118,14 +118,24 @@ pub struct ContrastColors {
 }
 
 /// Values that `Theme` does not have yet are here, and the milestone report lists them.
-/// Colors and sizes come from Terminal's `MinMaxCloseControl.xaml` and WinUI's
-/// `TabView_themeresources.xaml`.
+/// The window buttons come from Terminal's `MinMaxCloseControl.xaml`. The tabs copy Chrome
+/// 158 on Windows (`tab_style.cc`, `tab_strip_layout.cc`, `tab_close_button.cc`), measured
+/// against a real Chrome window at 100% scale. Tab sizes here are slots: Chrome's tabs
+/// overlap by `overlap`, so a tab is drawn `overlap / 2` past each side of its slot.
 #[derive(Clone, Copy)]
 pub struct ShellTokens {
     pub row_height: f32,
     pub max_row_height: f32,
     pub tab_height: f32,
     pub radius: f32,
+    /// The outward curve at each bottom corner of the active tab.
+    pub flare: f32,
+    /// How far neighboring Chrome tabs overlap. A slot is a tab's width less this.
+    pub overlap: f32,
+    /// The narrowest slot whose tab shows its X when it is not the active tab.
+    pub close_min_slot: f32,
+    /// The longest fade at the end of a title that does not fit.
+    pub fade_width: f32,
     pub button_radius: f32,
     pub max_width: f32,
     pub min_width: f32,
@@ -148,6 +158,15 @@ pub struct ShellTokens {
     pub new_window_rows: f32,
     pub row: Color,
     pub active: Color,
+    /// An inactive tab under the pointer, and the + under the pointer.
+    pub tab_hover: Color,
+    pub separator: Color,
+    /// The title and X of the active tab, and of the others.
+    pub title: Color,
+    pub title_dim: Color,
+    /// The circle behind a tab's X under the pointer, and pressed.
+    pub close_fill: Color,
+    pub close_fill_pressed: Color,
     pub text: Color,
     pub dim: Color,
     pub button_text: Color,
@@ -175,33 +194,79 @@ impl ShellTokens {
     pub fn from_theme(theme: &Theme) -> Self {
         let dark = theme.kind == ThemeKind::Dark;
         Self {
-            // The spec says 40 and 32. `Theme::top_row_height` holds 32.
-            row_height: 40.0,
-            max_row_height: 32.0,
-            tab_height: theme.tab_height.0,
-            radius: 8.0,
+            // Chrome's strip is 41 high, and the toolbar covers its last row, so 40 show,
+            // with the window's 1-pixel top border as the first. This row starts below
+            // that border when restored, so it is 39 there, and its tabs start 5 down: 6
+            // from the window's top, as Chrome's do. Maximized, there is no border, and
+            // Chrome keeps the 6 above its tabs, so the row is 40.
+            row_height: 39.0,
+            max_row_height: 40.0,
+            tab_height: 34.0,
+            radius: 10.0,
+            flare: 12.0,
+            overlap: 18.0,
+            // Chrome shows an inactive tab's X from a width of 108: a slot of 90.
+            close_min_slot: 90.0,
+            fade_width: 20.0,
             button_radius: 4.0,
-            max_width: 240.0,
-            min_width: 80.0,
-            plus_height: 24.0,
-            plus_width: 31.0,
+            // Chrome's tabs are 56 to 256 wide. Below 56 this row scrolls, since a tab
+            // with no icon would show nothing at Chrome's 32.
+            max_width: 238.0,
+            min_width: 38.0,
+            plus_height: 28.0,
+            plus_width: 28.0,
             scroll_width: 20.0,
             caption_width: theme.caption_button_width.0,
-            top_band: 8.0,
+            top_band: 6.0,
             icon: 12.0,
             caption_icon: 10.0,
             focus_width: 2.0,
             drag_threshold: 12.0,
-            text_inset: 16.0,
-            close_width: 32.0,
-            close_box: 24.0,
-            text_font_size: 13.0,
+            // A title starts 20 into Chrome's tab, which is 11 into its slot.
+            text_inset: 11.0,
+            // Chrome's X is a 28-wide button around a 16 circle, 20 in from the tab's end:
+            // from 33 to 5 before the slot's end.
+            close_width: 28.0,
+            close_box: 16.0,
+            text_font_size: 12.0,
             min_window_width: 500.0,
             min_window_height: 160.0,
             new_window_columns: 90.0,
             new_window_rows: 30.0,
             row: theme.tab_background,
             active: theme.tab_selected,
+            // Chrome's colors for an inactive window, which are its neutral ones, on this
+            // app's own row and tab colors.
+            tab_hover: if dark {
+                alpha(Color::rgb(0xfd, 0xfc, 0xfb), 0x1a)
+            } else {
+                alpha(Color::rgb(0x1f, 0x1f, 0x1f), 0x0f)
+            },
+            separator: if dark {
+                Color::rgb(0x3c, 0x3c, 0x3c)
+            } else {
+                Color::rgb(0xc7, 0xc7, 0xc7)
+            },
+            title: if dark {
+                Color::rgb(0xe3, 0xe3, 0xe3)
+            } else {
+                Color::rgb(0x1f, 0x1f, 0x1f)
+            },
+            title_dim: if dark {
+                Color::rgb(0xc7, 0xc7, 0xc7)
+            } else {
+                Color::rgb(0x47, 0x47, 0x47)
+            },
+            close_fill: if dark {
+                alpha(Color::rgb(255, 255, 255), 0x29)
+            } else {
+                alpha(Color::rgb(0x20, 0x21, 0x24), 0x29)
+            },
+            close_fill_pressed: if dark {
+                alpha(Color::rgb(255, 255, 255), 0x24)
+            } else {
+                alpha(Color::rgb(0x20, 0x21, 0x24), 0x24)
+            },
             text: theme.text,
             dim: theme.dim_text,
             button_text: if dark {
@@ -239,7 +304,7 @@ impl ShellTokens {
                 Color::rgb(0, 95, 184)
             },
             text_font: "Segoe UI",
-            text_token: "Segoe UI 9.75",
+            text_token: "Segoe UI 9",
             icon_token: "Segoe Fluent Icons 9",
             caption_icon_token: "Segoe Fluent Icons 7.5",
         }
@@ -248,6 +313,12 @@ impl ShellTokens {
     fn with_contrast(mut self, c: ContrastColors) -> Self {
         self.row = c.window;
         self.active = c.highlight;
+        self.tab_hover = c.highlight;
+        self.separator = c.gray_text;
+        self.title = c.window_text;
+        self.title_dim = c.window_text;
+        self.close_fill = c.highlight;
+        self.close_fill_pressed = c.highlight;
         self.text = c.window_text;
         self.dim = c.window_text;
         self.button_text = c.window_text;
@@ -328,56 +399,6 @@ fn icon(list: &mut DisplayList, b: Rect, code: u32, style: IconStyle, m: &dyn Te
         color: style.color,
     });
 }
-/// True when a cut before `c` would split what the eye sees as one character. This is a
-/// short form of Unicode's grapheme rules, because this crate's lock entry has no
-/// `unicode-segmentation`. It covers combining marks, variation selectors, skin tones,
-/// joined emoji, flags, keycaps and tag sequences. It does not cover Indic conjuncts or
-/// Hangul jamo, where a cut still gives valid text.
-fn joins_previous(previous: char, c: char, regional_run: usize) -> bool {
-    let code = c as u32;
-    let extends = matches!(code,
-        0x0300..=0x036f
-        | 0x0483..=0x0489
-        | 0x0591..=0x05bd
-        | 0x0610..=0x061a
-        | 0x064b..=0x065f
-        | 0x1ab0..=0x1aff
-        | 0x1dc0..=0x1dff
-        | 0x200c..=0x200d
-        | 0x20d0..=0x20ff
-        | 0xfe00..=0xfe0f
-        | 0xfe20..=0xfe2f
-        | 0x1f3fb..=0x1f3ff
-        | 0xe0020..=0xe007f
-        | 0xe0100..=0xe01ef);
-    let flag = matches!(code, 0x1f1e6..=0x1f1ff) && regional_run % 2 == 1;
-    extends || flag || previous == '\u{200d}'
-}
-/// The longest start of `title` that fits with an ellipsis, cut between whole characters.
-fn ellipsis(title: &str, max: f32, measure: &dyn TextMeasurer, font: &str) -> String {
-    if measure.measure(title, font).width.0 <= max {
-        return title.into();
-    }
-    let mut best = 0;
-    let mut previous = '\0';
-    let mut regional_run = 0;
-    for (at, c) in title.char_indices() {
-        if at > 0 && !joins_previous(previous, c, regional_run) {
-            if measure.measure(&format!("{}…", &title[..at]), font).width.0 > max {
-                break;
-            }
-            best = at;
-        }
-        regional_run = if matches!(c as u32, 0x1f1e6..=0x1f1ff) {
-            regional_run + 1
-        } else {
-            0
-        };
-        previous = c;
-    }
-    format!("{}…", &title[..best])
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
     Rest,
@@ -488,6 +509,25 @@ fn union_rect(a: Option<Rect>, b: Rect) -> Rect {
             r(left, top, right - left, bottom - top)
         }
     }
+}
+/// `top` laid over `base`, as one color with the alpha of `base`.
+fn over(base: Color, top: Color) -> Color {
+    Color {
+        a: base.a,
+        ..mix(base, Color { a: 255, ..top }, f32::from(top.a) / 255.0)
+    }
+}
+/// What `paint_tab` needs to know about one tab.
+struct TabPaint<'a> {
+    b: Rect,
+    title: &'a str,
+    dirty: bool,
+    active: bool,
+    fill: Color,
+    look: Look,
+    close_look: Look,
+    hovering: bool,
+    show_close: bool,
 }
 fn mix(a: Color, b: Color, part: f32) -> Color {
     let channel =
@@ -888,7 +928,7 @@ impl TabStrip {
     fn width_to_hold(&self, was_rightmost: bool, old_list_width: f32) -> Option<f32> {
         let t = light_tokens();
         let count = self.tabs.len() as f32;
-        let available = (self.bounds.width.0 - 3.0 * t.caption_width - t.plus_width).max(0.0);
+        let available = self.slot_room(t);
         if count * t.min_width > available {
             return None;
         }
@@ -1259,8 +1299,9 @@ impl TabStrip {
                 {
                     return hit;
                 }
-                let hidden_x = self.new_tab_x_is_hidden(self.tabs[i].id, b, t);
-                return if at.x.0 >= b.x.0 + b.width.0 - t.close_width && !hidden_x {
+                let hidden_x =
+                    self.new_tab_x_is_hidden(self.tabs[i].id, b, t) || !self.shows_close(i, b, t);
+                return if inside(at, Self::close_hit_in(b, t)) && !hidden_x {
                     CaptionHit::TabClose(i)
                 } else {
                     CaptionHit::Tab(i)
@@ -1315,6 +1356,12 @@ impl TabStrip {
         if self.mode == FrameMode::Restored && at.y.0 < t.top_band {
             return CaptionHit::ResizeTop;
         }
+        // Maximized, Chrome's tabs and + take clicks up to the screen's edge.
+        let at = if self.mode == FrameMode::Restored {
+            at
+        } else {
+            p(at.x.0, at.y.0.max(row.y.0 + row.height.0 - t.tab_height))
+        };
         if self.overflow {
             for hit in [CaptionHit::ScrollLeft, CaptionHit::ScrollRight] {
                 if inside(at, self.part_rect(hit)) {
@@ -1339,7 +1386,7 @@ impl TabStrip {
                 if let Some(b) = self.tab_rects.get(i)
                     && inside(at, *b)
                 {
-                    return if x >= b.x.0 + b.width.0 - t.close_width {
+                    return if inside(at, Self::close_hit_in(*b, t)) && self.shows_close(i, *b, t) {
                         CaptionHit::TabClose(i)
                     } else {
                         CaptionHit::Tab(i)
@@ -1464,14 +1511,28 @@ impl TabStrip {
         self.motion.fade_in.is_some_and(|(new, _)| new == tab)
             && self.drawn_plus().x.0 < close.x.0 + close.width.0
     }
-    /// The hover box of the X of a tab drawn at `b`.
+    /// The circle of the X of a tab whose slot is `b`. Chrome's circle ends 20 before its
+    /// tab does, and its center is 20 below the strip's top.
     fn close_box_in(b: Rect, t: ShellTokens) -> Rect {
+        let right = b.x.0 + b.width.0 + t.overlap / 2.0 - 20.0;
         r(
-            b.x.0 + b.width.0 - t.close_width + (t.close_width - t.close_box) / 2.0,
-            b.y.0 + (b.height.0 - t.close_box) / 2.0,
+            right - t.close_box,
+            b.y.0 + 14.0 - t.close_box / 2.0,
             t.close_box,
             t.close_box,
         )
+    }
+    /// Where a click hits the X of a tab whose slot is `b`: Chrome's 28-wide button around
+    /// its circle, as high as the slot.
+    fn close_hit_in(b: Rect, t: ShellTokens) -> Rect {
+        let circle = Self::close_box_in(b, t);
+        let left = circle.x.0 + (t.close_box - t.close_width) / 2.0;
+        r(left, b.y.0, t.close_width, b.height.0)
+    }
+    /// Chrome shows the X of the active tab always, and of another tab only when it is
+    /// wide enough for its title too.
+    fn shows_close(&self, index: usize, b: Rect, t: ShellTokens) -> bool {
+        index == self.active || b.width.0 >= t.close_min_slot
     }
     fn look(&self, hit: CaptionHit) -> Look {
         if self.pressed == hit && self.hover == hit {
@@ -1494,16 +1555,38 @@ impl TabStrip {
     fn arrange(&mut self) {
         let t = light_tokens();
         let bounds = self.bounds;
-        let available = (bounds.width.0 - 3.0 * t.caption_width - t.plus_width).max(0.0);
-        self.tab_width = self.held_width.unwrap_or_else(|| {
-            (available / self.tabs.len() as f32).clamp(t.min_width, t.max_width)
-        });
+        let available = self.slot_room(t);
+        let count = self.tabs.len();
+        // Chrome floors the width and gives the pixels left over to the first tabs, one
+        // each (`tab_strip_layout.cc`), so every edge lands on a whole pixel.
+        let fit = (available / count as f32).floor();
+        let (width, extra) = match self.held_width {
+            Some(held) => (held, 0),
+            None if fit >= t.max_width => (t.max_width, 0),
+            None => {
+                let width = fit.max(t.min_width);
+                let extra = (available - width * count as f32).max(0.0) as usize;
+                (width, extra.min(count))
+            }
+        };
         self.overflow = self
             .held_row
-            .unwrap_or(self.tabs.len() as f32 * t.min_width > available);
-        let left = bounds.x.0 + if self.overflow { t.scroll_width } else { 0.0 };
+            .unwrap_or(count as f32 * t.min_width > available);
+        let extra = if self.overflow { 0 } else { extra };
+        // An average, so that a position divided by it lands on the right tab or its
+        // neighbor.
+        self.tab_width = width + extra as f32 / count as f32;
+        // The first tab is drawn from the row's left edge: half the overlap into its slot.
+        let left = bounds.x.0
+            + if self.overflow {
+                t.scroll_width
+            } else {
+                t.overlap / 2.0
+            };
+        // With arrows, the + ends 56 before the window buttons, as Chrome's widest row
+        // leaves it, so the place to drag the window stays.
         self.visible_width = if self.overflow {
-            (available - 2.0 * t.scroll_width).max(t.min_width)
+            (self.caption_x(0, t) - 56.0 - t.plus_width - left - t.scroll_width).max(t.min_width)
         } else {
             available
         };
@@ -1511,27 +1594,34 @@ impl TabStrip {
             self.scroll = self.scroll.min(self.max_scroll());
         }
         let tab_top = bounds.y.0 + self.row_height() - t.tab_height;
-        self.tab_rects = (0..self.tabs.len())
+        let mut x = left - self.scroll as f32 * width;
+        self.tab_rects = (0..count)
             .map(|i| {
-                r(
-                    left + (i as f32 - self.scroll as f32) * self.tab_width,
-                    tab_top,
-                    self.tab_width,
-                    t.tab_height,
-                )
+                let w = width + if i < extra { 1.0 } else { 0.0 };
+                let b = r(x, tab_top, w, t.tab_height);
+                x += w;
+                b
             })
             .collect();
         self.plus = r(
             if self.overflow {
                 left + self.visible_width + t.scroll_width
             } else {
-                left + self.tabs.len() as f32 * self.tab_width
+                // Chrome's + starts 6 past the last tab's body, which ends 3 into the slot
+                // gap: so 3 past the slot.
+                x + (t.overlap / 2.0 - t.flare) + 6.0
             },
-            tab_top + (t.tab_height - t.plus_height) / 2.0,
+            tab_top,
             t.plus_width,
             t.plus_height,
         );
         self.fix_focus();
+    }
+    /// The room for slots: Chrome keeps 78 between its last tab's end and the window
+    /// buttons, for the + and a place to drag the window, and the overlap of the first and
+    /// last tab with the row's edges takes the rest.
+    fn slot_room(&self, t: ShellTokens) -> f32 {
+        (self.caption_x(0, t) - self.bounds.x.0 - 78.0 - t.overlap).max(0.0)
     }
     /// Scrolls so that this whole tab shows.
     fn reveal(&mut self, index: usize) {
@@ -1979,12 +2069,7 @@ impl View for TabStrip {
                 children: vec![button(
                     CaptionHit::TabClose(i),
                     "Close tab",
-                    r(
-                        b.x.0 + b.width.0 - t.close_width,
-                        b.y.0,
-                        t.close_width,
-                        b.height.0,
-                    ),
+                    Self::close_hit_in(b, t),
                 )],
             });
         }
@@ -2117,65 +2202,23 @@ impl TabStrip {
         measure: &dyn TextMeasurer,
     ) {
         let left = 1.0 - part_of(self.motion.now, ghost.start, CLOSE_FADE_MS) as f32;
-        let b = ghost.rect;
         list.push(DrawCommand::PushOpacity(left));
-        if ghost.active {
-            list.push(DrawCommand::RoundedRect {
-                rect: r(b.x.0, b.y.0, b.width.0, b.height.0 + t.radius),
-                radius: Dip(t.radius),
-                color: t.active,
-            });
-        }
-        let text = ellipsis(
-            &ghost.title,
-            (b.width.0 - t.text_inset - t.close_width).max(0.0),
+        self.paint_tab(
+            list,
+            t,
             measure,
-            t.text_token,
-        );
-        let metrics = measure.measure(&text, t.text_token);
-        list.push(DrawCommand::TextRun {
-            at: p(
-                b.x.0 + t.text_inset,
-                b.y.0 + (b.height.0 - metrics.height.0) / 2.0 + metrics.baseline.0,
-            ),
-            text,
-            font: t.text_font.into(),
-            font_size: Dip(t.text_font_size),
-            color: if ghost.active && self.window_active {
-                t.text
-            } else {
-                t.dim
+            TabPaint {
+                b: ghost.rect,
+                title: &ghost.title,
+                dirty: ghost.dirty,
+                active: ghost.active,
+                fill: t.active,
+                look: Look::Rest,
+                close_look: Look::Rest,
+                hovering: false,
+                show_close: ghost.active || ghost.rect.width.0 >= t.close_min_slot,
             },
-        });
-        let close = Self::close_box_in(b, t);
-        let ink = if self.window_active {
-            t.button_text
-        } else {
-            t.dim
-        };
-        if ghost.dirty {
-            let metrics = measure.measure("•", t.text_token);
-            list.push(DrawCommand::TextRun {
-                at: centered(close, metrics),
-                text: "•".into(),
-                font: t.text_font.into(),
-                font_size: Dip(t.text_font_size),
-                color: ink,
-            });
-        } else {
-            icon(
-                list,
-                close,
-                0xe8bb,
-                IconStyle {
-                    size: t.caption_icon,
-                    token: t.caption_icon_token,
-                    color: ink,
-                    scale: self.scale.get(),
-                },
-                measure,
-            );
-        }
+        );
         list.push(DrawCommand::PopOpacity);
     }
     /// How much of a new tab's fill shows: its text and its X show at once.
@@ -2191,16 +2234,26 @@ impl TabStrip {
             _ => color,
         }
     }
+    /// True when the pointer is on this tab or on its X.
+    fn hovering(&self, index: usize) -> bool {
+        self.hover == CaptionHit::Tab(index) || self.hover == CaptionHit::TabClose(index)
+    }
     fn draw_tabs(&self, list: &mut DisplayList, t: ShellTokens, measure: &dyn TextMeasurer) {
         let (start, end) = (self.clip_start(), self.drawn_clip_end());
         let row = self.row_rect();
+        // With no arrows, a tab is drawn half the overlap past its slot, as Chrome's are,
+        // so the clip reaches the row's left edge and past the last tab's curve.
+        let (clip_left, clip_right) = if self.overflow {
+            (start, end)
+        } else {
+            (row.x.0, end + t.overlap / 2.0)
+        };
         list.push(DrawCommand::PushClip(r(
-            start,
+            clip_left,
             row.y.0,
-            (end - start).max(0.0),
+            (clip_right - clip_left).max(0.0),
             row.height.0,
         )));
-        let contrast = self.contrast.is_some();
         for ghost in &self.motion.ghosts {
             self.draw_ghost(ghost, list, t, measure);
         }
@@ -2210,8 +2263,8 @@ impl TabStrip {
         } else {
             self.scroll.min(self.tabs.len())..self.tabs.len()
         };
+        let mut shown = Vec::new();
         for i in range {
-            let tab = &self.tabs[i];
             let b = self.drawn_rect(i);
             if !sliding && b.x.0 >= end {
                 break;
@@ -2219,145 +2272,302 @@ impl TabStrip {
             if b.x.0 >= end || b.x.0 + b.width.0 <= start {
                 continue;
             }
-            let active = i == self.active;
-            let close_hit = CaptionHit::TabClose(i);
-            let hovering = self.hover == CaptionHit::Tab(i) || self.hover == close_hit;
-            let look = if self.look(CaptionHit::Tab(i)) == Look::Pressed {
-                Look::Pressed
-            } else if hovering && self.pressed == CaptionHit::None {
-                Look::Hover
-            } else {
-                Look::Rest
-            };
-            // The box runs past the row's bottom, and the clip cuts it there. So only
-            // the top corners are round, and an active tab joins the menu bar.
-            let shape = r(b.x.0, b.y.0, b.width.0, b.height.0 + t.radius);
-            if active {
-                list.push(DrawCommand::RoundedRect {
-                    rect: shape,
-                    radius: Dip(t.radius),
-                    color: self.fill_color(tab.id, t.active),
-                });
-            } else if contrast && look != Look::Rest {
-                list.push(DrawCommand::StrokeRect {
-                    rect: shape,
-                    radius: Dip(t.radius),
-                    width: Dip(1.0),
-                    color: t.hover,
-                });
-            } else if look != Look::Rest {
-                list.push(DrawCommand::RoundedRect {
-                    rect: shape,
-                    radius: Dip(t.radius),
-                    color: if look == Look::Pressed {
-                        t.pressed
-                    } else {
-                        t.hover
-                    },
-                });
-            }
-            let on_highlight = contrast && active;
-            let ink = if on_highlight {
-                t.button_text_pressed
-            } else if active && self.window_active {
-                t.text
-            } else {
-                t.dim
-            };
-            let button_ink = if on_highlight {
-                t.button_text_pressed
-            } else if self.window_active {
-                t.button_text
-            } else {
-                t.dim
-            };
-            let text = ellipsis(
-                &tab.title,
-                (b.width.0 - t.text_inset - t.close_width).max(0.0),
-                measure,
-                t.text_token,
-            );
-            let metrics = measure.measure(&text, t.text_token);
-            list.push(DrawCommand::TextRun {
-                at: p(
-                    b.x.0 + t.text_inset,
-                    b.y.0 + (b.height.0 - metrics.height.0) / 2.0 + metrics.baseline.0,
+            shown.push((i, b));
+        }
+        // Chrome draws a separator after each tab, and none next to the active tab or one
+        // under the pointer. The tabs go over them, and the active tab over all.
+        let hides = |i: usize| i == self.active || self.hovering(i);
+        let separators: Vec<Rect> = shown
+            .iter()
+            .filter(|&&(i, _)| !hides(i) && (i + 1 >= self.tabs.len() || !hides(i + 1)))
+            .map(|&(_, b)| r(b.x.0 + b.width.0 - 1.0, b.y.0 + 6.0, 2.0, 16.0))
+            .collect();
+        for rect in separators {
+            list.push(DrawCommand::RoundedRect {
+                rect,
+                radius: Dip(1.0),
+                color: t.separator,
+            });
+        }
+        let (others, active): (Vec<_>, Vec<_>) =
+            shown.into_iter().partition(|&(i, _)| i != self.active);
+        for (i, b) in others.into_iter().chain(active) {
+            self.draw_tab(list, i, b, t, measure);
+        }
+        list.push(DrawCommand::PopClip);
+    }
+    fn draw_tab(
+        &self,
+        list: &mut DisplayList,
+        i: usize,
+        b: Rect,
+        t: ShellTokens,
+        measure: &dyn TextMeasurer,
+    ) {
+        let tab = &self.tabs[i];
+        let active = i == self.active;
+        let close_hit = CaptionHit::TabClose(i);
+        let hovering = self.hovering(i);
+        let look = if self.look(CaptionHit::Tab(i)) == Look::Pressed {
+            Look::Pressed
+        } else if hovering && self.pressed == CaptionHit::None {
+            Look::Hover
+        } else {
+            Look::Rest
+        };
+        let show_close = self.shows_close(i, b, t) && !self.new_tab_x_is_hidden(tab.id, b, t);
+        let shape = self.paint_tab(
+            list,
+            t,
+            measure,
+            TabPaint {
+                b,
+                title: &tab.title,
+                dirty: tab.dirty,
+                active,
+                fill: self.fill_color(tab.id, t.active),
+                look,
+                close_look: self.look(close_hit),
+                hovering,
+                show_close,
+            },
+        );
+        let contrast = self.contrast.is_some();
+        let on_highlight = contrast && active;
+        let ring = if on_highlight {
+            t.button_text_pressed
+        } else {
+            t.focus
+        };
+        if self.focused == Some(CaptionHit::Tab(i)) {
+            // On the highlight fill, the ring sits inside so that it shows.
+            let inset = if on_highlight { 3.0 } else { 0.0 };
+            list.push(DrawCommand::StrokeRect {
+                rect: r(
+                    shape.x.0 + inset,
+                    shape.y.0 + inset,
+                    shape.width.0 - 2.0 * inset,
+                    shape.height.0 - 2.0 * inset,
                 ),
-                text,
-                font: t.text_font.into(),
-                font_size: Dip(t.text_font_size),
+                radius: Dip(t.radius - inset),
+                width: Dip(t.focus_width),
+                color: ring,
+            });
+        }
+        if self.focused == Some(close_hit) {
+            list.push(DrawCommand::StrokeRect {
+                rect: Self::close_box_in(b, t),
+                radius: Dip(t.close_box / 2.0),
+                width: Dip(t.focus_width),
+                color: ring,
+            });
+        }
+    }
+    /// Paints one tab whose slot is `b`, as Chrome does, and returns its body: the slot
+    /// less 3 on each side, from the tab's top to the row's bottom.
+    fn paint_tab(
+        &self,
+        list: &mut DisplayList,
+        t: ShellTokens,
+        measure: &dyn TextMeasurer,
+        tab: TabPaint,
+    ) -> Rect {
+        let TabPaint {
+            b,
+            active,
+            fill,
+            look,
+            ..
+        } = tab;
+        let row = self.row_rect();
+        let bottom = row.y.0 + row.height.0;
+        let inset = t.flare - t.overlap / 2.0;
+        let body = r(
+            b.x.0 + inset,
+            b.y.0,
+            b.width.0 - 2.0 * inset,
+            bottom - b.y.0,
+        );
+        let contrast = self.contrast.is_some();
+        let hover_area = r(body.x.0, body.y.0, body.width.0, 28.0);
+        let mut under = t.row;
+        if active {
+            // The box runs past the row's bottom, and the clip cuts it there. So only the
+            // top corners are round, and the tab joins the menu bar.
+            list.push(DrawCommand::RoundedRect {
+                rect: r(body.x.0, body.y.0, body.width.0, body.height.0 + t.radius),
+                radius: Dip(t.radius),
+                color: fill,
+            });
+            // Each bottom corner curves out into the row: a square of the tab's color with
+            // a circle of the row's color over it.
+            let f = t.flare;
+            for (square, circle) in [
+                (body.x.0 - f, body.x.0 - 2.0 * f),
+                (body.x.0 + body.width.0, body.x.0 + body.width.0),
+            ] {
+                let corner = r(square, bottom - f, f, f);
+                list.push(DrawCommand::PushClip(corner));
+                list.push(DrawCommand::FillRect {
+                    rect: corner,
+                    color: fill,
+                });
+                list.push(DrawCommand::RoundedRect {
+                    rect: r(circle, bottom - 2.0 * f, 2.0 * f, 2.0 * f),
+                    radius: Dip(f),
+                    color: t.row,
+                });
+                list.push(DrawCommand::PopClip);
+            }
+            under = fill;
+        } else if contrast && look != Look::Rest {
+            list.push(DrawCommand::StrokeRect {
+                rect: hover_area,
+                radius: Dip(t.radius),
+                width: Dip(1.0),
+                color: t.tab_hover,
+            });
+        } else if look != Look::Rest {
+            list.push(DrawCommand::RoundedRect {
+                rect: hover_area,
+                radius: Dip(t.radius),
+                color: t.tab_hover,
+            });
+            under = over(t.row, t.tab_hover);
+        }
+        let on_highlight = contrast && active;
+        let ink = if on_highlight {
+            t.button_text_pressed
+        } else if active {
+            t.title
+        } else {
+            t.title_dim
+        };
+        let close = Self::close_box_in(b, t);
+        let text_x = b.x.0 + t.text_inset;
+        let text_end = if tab.show_close {
+            close.x.0 - 8.0
+        } else {
+            b.x.0 + b.width.0 - t.text_inset
+        };
+        self.fading_title(
+            list,
+            t,
+            measure,
+            tab.title,
+            text_x,
+            text_end - text_x,
+            ink,
+            under,
+        );
+        if !tab.show_close {
+            return body;
+        }
+        match tab.close_look {
+            Look::Rest => {}
+            close_look if contrast => list.push(DrawCommand::StrokeRect {
+                rect: close,
+                radius: Dip(t.close_box / 2.0),
+                width: Dip(if close_look == Look::Pressed {
+                    2.0
+                } else {
+                    1.0
+                }),
+                color: if on_highlight { ink } else { t.tab_hover },
+            }),
+            close_look => list.push(DrawCommand::RoundedRect {
+                rect: close,
+                radius: Dip(t.close_box / 2.0),
+                color: if close_look == Look::Pressed {
+                    t.close_fill_pressed
+                } else {
+                    t.close_fill
+                },
+            }),
+        }
+        if tab.dirty && !tab.hovering {
+            list.push(DrawCommand::RoundedRect {
+                rect: r(close.x.0 + 5.0, close.y.0 + 5.0, 6.0, 6.0),
+                radius: Dip(3.0),
                 color: ink,
             });
-            let close = Self::close_box_in(b, t);
-            match self.look(close_hit) {
-                Look::Rest => {}
-                close_look if contrast => list.push(DrawCommand::StrokeRect {
-                    rect: close,
-                    radius: Dip(t.button_radius),
-                    width: Dip(if close_look == Look::Pressed {
-                        2.0
-                    } else {
-                        1.0
-                    }),
-                    color: if on_highlight { ink } else { t.hover },
-                }),
-                close_look => list.push(DrawCommand::RoundedRect {
-                    rect: close,
-                    radius: Dip(t.button_radius),
-                    color: if close_look == Look::Pressed {
-                        t.pressed
-                    } else {
-                        t.hover
-                    },
-                }),
-            }
-            let plus_on_x = self.new_tab_x_is_hidden(tab.id, b, t);
-            if !plus_on_x && tab.dirty && !hovering {
-                let metrics = measure.measure("•", t.text_token);
-                list.push(DrawCommand::TextRun {
-                    at: centered(close, metrics),
-                    text: "•".into(),
-                    font: t.text_font.into(),
-                    font_size: Dip(t.text_font_size),
-                    color: button_ink,
+        } else {
+            // Chrome's X runs from 4 to 12 in its 16 box. Its edge pixels are half covered;
+            // this renderer's 4 samples give a quarter or three quarters, and this width
+            // and these ends come closest.
+            let (x, y) = (close.x.0, close.y.0);
+            for (from, to) in [
+                (p(x + 4.75, y + 4.75), p(x + 11.25, y + 11.25)),
+                (p(x + 11.25, y + 4.75), p(x + 4.75, y + 11.25)),
+            ] {
+                list.push(DrawCommand::Line {
+                    from,
+                    to,
+                    width: Dip(1.5),
+                    color: ink,
                 });
-            } else if !plus_on_x {
-                icon(
-                    list,
-                    close,
-                    0xe8bb,
-                    IconStyle {
-                        size: t.caption_icon,
-                        token: t.caption_icon_token,
-                        color: button_ink,
-                        scale: self.scale.get(),
-                    },
-                    measure,
-                );
             }
-            if self.focused == Some(CaptionHit::Tab(i)) {
-                // On the highlight fill, the ring sits inside so that it shows.
-                let inset = if on_highlight { 3.0 } else { 0.0 };
-                list.push(DrawCommand::StrokeRect {
-                    rect: r(
-                        shape.x.0 + inset,
-                        shape.y.0 + inset,
-                        shape.width.0 - 2.0 * inset,
-                        shape.height.0 - t.radius - inset,
+        }
+        body
+    }
+    /// A title that does not fit fades out over its last 20, as Chrome's do, in place of
+    /// an ellipsis. Steps of one device pixel in the color under it make the fade.
+    #[allow(clippy::too_many_arguments)]
+    fn fading_title(
+        &self,
+        list: &mut DisplayList,
+        t: ShellTokens,
+        measure: &dyn TextMeasurer,
+        title: &str,
+        x: f32,
+        width: f32,
+        ink: Color,
+        under: Color,
+    ) {
+        if width <= 0.0 {
+            return;
+        }
+        let row = self.row_rect();
+        let metrics = measure.measure(title, t.text_token);
+        // Chrome centers the title in its 41-high strip, whose top is 6 above the tab's.
+        let strip_top = row.y.0 + row.height.0 - t.tab_height - 6.0;
+        let top = strip_top + (41.0 - metrics.height.0) / 2.0;
+        let run = DrawCommand::TextRun {
+            at: p(x, top + metrics.baseline.0),
+            text: title.into(),
+            font: t.text_font.into(),
+            font_size: Dip(t.text_font_size),
+            color: ink,
+        };
+        if metrics.width.0 <= width {
+            list.push(run);
+            return;
+        }
+        list.push(DrawCommand::PushClip(r(x, row.y.0, width, row.height.0)));
+        list.push(run);
+        let scale = self.scale.get().max(1.0);
+        let fade = t.fade_width.min(width / 3.0);
+        let steps = (fade * scale).ceil().max(1.0) as usize;
+        let step = fade / steps as f32;
+        let rects: Vec<(Rect, u8)> = (0..steps)
+            .map(|k| {
+                let part = (k as f32 + 0.5) / steps as f32;
+                (
+                    r(
+                        x + width - fade + k as f32 * step,
+                        top,
+                        step,
+                        metrics.height.0,
                     ),
-                    radius: Dip(t.radius - inset),
-                    width: Dip(t.focus_width),
-                    color: if on_highlight { ink } else { t.focus },
-                });
-            }
-            if self.focused == Some(close_hit) {
-                list.push(DrawCommand::StrokeRect {
-                    rect: close,
-                    radius: Dip(t.button_radius),
-                    width: Dip(t.focus_width),
-                    color: if on_highlight { ink } else { t.focus },
-                });
-            }
+                    (f32::from(under.a) * part).round() as u8,
+                )
+            })
+            .collect();
+        for (rect, a) in rects {
+            list.push(DrawCommand::FillRect {
+                rect,
+                color: Color { a, ..under },
+            });
         }
         list.push(DrawCommand::PopClip);
     }
@@ -2369,11 +2579,11 @@ impl TabStrip {
         t: ShellTokens,
         measure: &dyn TextMeasurer,
     ) {
-        let b = if hit == CaptionHit::NewTab {
-            self.drawn_plus()
-        } else {
-            self.part_rect(hit)
-        };
+        if hit == CaptionHit::NewTab {
+            self.draw_plus(list, t);
+            return;
+        }
+        let b = self.part_rect(hit);
         let look = self.look(hit);
         if look != Look::Rest {
             list.push(DrawCommand::RoundedRect {
@@ -2410,6 +2620,51 @@ impl TabStrip {
             list.push(DrawCommand::StrokeRect {
                 rect: b,
                 radius: Dip(t.button_radius),
+                width: Dip(t.focus_width),
+                color: t.focus,
+            });
+        }
+    }
+    /// Chrome's + is a 28 circle that lights under the pointer, with a 10-long cross.
+    fn draw_plus(&self, list: &mut DisplayList, t: ShellTokens) {
+        let b = self.drawn_plus();
+        let look = self.look(CaptionHit::NewTab);
+        let contrast = self.contrast.is_some();
+        let radius = Dip(b.width.0.min(b.height.0) / 2.0);
+        match look {
+            Look::Rest => {}
+            _ if contrast => list.push(DrawCommand::StrokeRect {
+                rect: b,
+                radius,
+                width: Dip(1.0),
+                color: t.tab_hover,
+            }),
+            _ => list.push(DrawCommand::RoundedRect {
+                rect: b,
+                radius,
+                color: if look == Look::Pressed {
+                    t.close_fill_pressed
+                } else {
+                    t.tab_hover
+                },
+            }),
+        }
+        let (cx, cy) = (b.x.0 + b.width.0 / 2.0, b.y.0 + b.height.0 / 2.0);
+        for (from, to) in [
+            (p(cx - 5.0, cy), p(cx + 5.0, cy)),
+            (p(cx, cy - 5.0), p(cx, cy + 5.0)),
+        ] {
+            list.push(DrawCommand::Line {
+                from,
+                to,
+                width: Dip(1.5),
+                color: t.title_dim,
+            });
+        }
+        if self.focused == Some(CaptionHit::NewTab) {
+            list.push(DrawCommand::StrokeRect {
+                rect: b,
+                radius,
                 width: Dip(t.focus_width),
                 color: t.focus,
             });

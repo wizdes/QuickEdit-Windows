@@ -272,7 +272,8 @@ fn window_size_comes_from_the_dpi_before_the_first_draw() {
     assert_eq!(log[0], "dpi 144", "{log:?}");
     assert!(!log.iter().any(|l| l == "draw"), "no draw yet: {log:?}");
     assert_eq!(f.window.dpi().unwrap(), 144);
-    let (columns, rows, row): (f32, f32, f32) = (90.0, 30.0, 40.0);
+    // The row is 39 below the 1-pixel border, so Chrome's bar starts 40 down.
+    let (columns, rows, row): (f32, f32, f32) = (90.0, 30.0, 39.0);
     let width = (columns * 2.0 + 138.0).max(500.0) * 1.5;
     let height = (rows * 5.0 + row + 32.0) * 1.5;
     assert_eq!(f.client().right, width.ceil() as i32);
@@ -306,9 +307,9 @@ fn real_renderer_paints_a_window_that_is_not_blank() {
     let text = pixel(&image, 300, 300);
     assert_ne!(bg, text, "the text area is not the row color");
     assert_eq!(
-        pixel(&image, 300, 40),
+        pixel(&image, 300, 39),
         bg,
-        "the row starts 1 pixel down, so 40 is in it"
+        "the row starts 1 pixel down, so 39 is its last row"
     );
     // The bar is the active tab's color, so that the tab joins it.
     let theme = f.window.theme().unwrap();
@@ -317,8 +318,12 @@ fn real_renderer_paints_a_window_that_is_not_blank() {
         theme.tab_selected.g,
         theme.tab_selected.b,
     ];
-    assert_eq!(pixel(&image, 300, 41), bar, "the menu bar starts at 41");
-    assert_eq!(pixel(&image, 300, 73), text, "the text starts at 73");
+    assert_eq!(
+        pixel(&image, 300, 40),
+        bar,
+        "the menu bar starts at 40, as Chrome's bar"
+    );
+    assert_eq!(pixel(&image, 300, 72), text, "the text starts at 72");
     let log = f.renderer.took();
     assert!(!log.iter().any(|l| l == "render_to_bitmap"), "{log:?}");
 }
@@ -386,7 +391,11 @@ fn nchittest_gives_the_right_code_at_each_dpi() {
         );
         assert_eq!(f.hit(w - 69.0, 39.0), HTMAXBUTTON, "{dpi}");
         assert_eq!(f.hit(w - 115.0, 20.0), HTMINBUTTON, "{dpi}");
-        assert_eq!(f.hit(7.0, 20.0), HTCLIENT, "{dpi} tab 0 at 7 from left");
+        assert_eq!(
+            f.hit(13.0, 20.0),
+            HTCLIENT,
+            "{dpi} tab 0, whose body starts 12 in"
+        );
         assert_eq!(f.hit(w - 200.0, 2.0), HTTOP, "{dpi} top band");
         assert_eq!(f.hit(w - 200.0, 20.0), HTCAPTION, "{dpi} empty row");
         assert_eq!(f.hit(w / 2.0, 300.0), HTCLIENT, "{dpi} text area");
@@ -532,7 +541,8 @@ fn close_is_a_request_and_the_owner_decides() {
         .window
         .with_strip(|s| (s.tab_rects()[0], s.tab_id(0).unwrap()))
         .unwrap();
-    let x = b.x.0 + b.width.0 - 5.0;
+    // The center of Chrome's X, 19 before the slot's end.
+    let x = b.x.0 + b.width.0 - 19.0;
     f.send(WM_LBUTTONDOWN, 0, f.at(x, 20.0));
     f.send(WM_LBUTTONUP, 0, f.at(x, 20.0));
     assert!(f.events().contains(&ShellEvent::CloseTabRequested(first)));
@@ -658,7 +668,7 @@ fn maximized_client_area_drops_the_top_band_and_insets_the_top() {
     assert_eq!(f.outer().top, outer_before.top);
     assert!(f.client().bottom < client_before.bottom);
     // The very top of the client area is a tab or a drag area, never a resize zone.
-    assert_eq!(f.hit(5.0, 0.0), HTCLIENT);
+    assert_eq!(f.hit(15.0, 0.0), HTCLIENT);
     assert_eq!(f.hit(f.width_dips() - 200.0, 0.0), HTCAPTION);
     assert_eq!(f.hit(f.width_dips() - 23.0, 0.0), HTCLOSE);
 }
@@ -674,9 +684,10 @@ fn full_screen_from_maximized_uses_one_state_everywhere() {
     assert_eq!(style & WS_MAXIMIZE.0 as isize, 0, "no WS_MAXIMIZE");
     assert_ne!(style & WS_POPUP.0 as isize, 0);
     assert!(!unsafe { IsZoomed(f.hwnd()) }.as_bool());
-    // The row is 32 tall in drawing and in hit tests, so y=36 cannot close the window.
+    // The row is 40 tall in drawing and in hit tests, as Chrome's, so y=44 cannot close
+    // the window.
     let w = f.width_dips();
-    assert_eq!(f.hit(w - 10.0, 36.0), HTCLIENT);
+    assert_eq!(f.hit(w - 10.0, 44.0), HTCLIENT);
     assert_eq!(f.hit(w - 10.0, 20.0), HTCLOSE);
     assert_eq!(
         f.hit(w - 200.0, 20.0),
@@ -889,7 +900,8 @@ fn high_contrast_keeps_the_highlight_tab_and_a_window_color_bar() {
 #[test]
 fn keys_and_wheel_go_to_the_content_unless_the_strip_takes_them() {
     let f = fixture(None);
-    for _ in 0..12 {
+    // Chrome's tabs shrink to 56 before the row scrolls, so it takes more of them.
+    for _ in 0..20 {
         f.window.add_tab(Tab::new("More")).unwrap();
     }
     f.events();
@@ -1544,10 +1556,10 @@ fn the_owner_paints_the_text_area_through_the_hook() {
     let content = f.window.content_rect().unwrap();
     assert_eq!(*seen.borrow(), Some(content));
     assert_eq!(
-        content.y.0, 73.0,
+        content.y.0, 72.0,
         "under the row and menu bar, which start 1 pixel down"
     );
-    assert_eq!(content.height.0, f.client().bottom as f32 - 73.0);
+    assert_eq!(content.height.0, f.client().bottom as f32 - 72.0);
     let image = f.renderer.bitmap();
     assert_eq!(pixel(&image, 50, 93), [10, 200, 30], "under the menu bar");
     assert_ne!(pixel(&image, 50, 30), [10, 200, 30], "clipped off the row");
@@ -1870,41 +1882,41 @@ fn ink_rows(image: &Bitmap, x0: u32, x1: u32, y1: u32) -> (u32, u32) {
     let ink = ink_box(image, (x0, 1, x1, y1), bg, 60).expect("ink");
     (ink.1, ink.3)
 }
-/// Root measured this on a real Terminal at 100%: `+` ink at y 19 to 29, inclusive, with the
-/// row starting below the 1-pixel top border.
+/// Root measured this on a real Chrome 158 at 100%: the tab's top on row 6, `+` ink on
+/// rows 15 to 24, inclusive, and the toolbar from row 40. This row starts below the
+/// window's 1-pixel top border, as Terminal's did.
 #[test]
-fn restored_row_starts_below_the_top_border_as_in_terminal() {
+fn restored_row_starts_below_the_top_border_and_matches_chrome() {
     let f = fixture(None);
     f.send(WM_PAINT, 0, 0);
     let image = f.renderer.bitmap();
     let plus = f.window.with_strip(|s| s.plus_rect()).unwrap();
-    assert_eq!(plus.y.0, 13.0, "the + button starts on row 13");
+    assert_eq!(plus.y.0, 6.0, "the + button starts on row 6");
     let x = plus.x.0 as u32;
-    assert_eq!(ink_rows(&image, x + 2, x + 29, 36), (19, 30), "plus");
+    assert_eq!(ink_rows(&image, x + 2, x + 26, 36), (15, 25), "plus");
     let tab = f.window.with_strip(|s| s.tab_rects()[0]).unwrap();
-    assert_eq!(tab.y.0, 9.0, "the tab's top is 1 pixel lower");
+    assert_eq!(tab.y.0, 6.0, "the tab's top is on row 6");
     let row = pixel(&image, x + 100, 30);
-    assert_eq!(pixel(&image, 100, 8), row, "above the tab is the row");
-    assert_ne!(pixel(&image, 100, 10), row, "the tab starts at 9");
-    // The window buttons move with the row: their ink center is 21, as in Terminal.
+    assert_eq!(pixel(&image, 100, 5), row, "above the tab is the row");
+    assert_ne!(pixel(&image, 100, 6), row, "the tab starts at 6");
+    // The window buttons fill the row: their ink center stays at 21, as before.
     let w = f.client().right as u32;
-    let ink = ink_box(&image, (w - 40, 1, w - 8, 40), row, 60).unwrap();
+    let ink = ink_box(&image, (w - 40, 1, w - 8, 39), row, 60).unwrap();
     assert_eq!((ink.1 + ink.3) / 2, 21, "close button ink {ink:?}");
-    // Hit tests follow it.
+    // Hit tests follow it. Above the tabs, Chrome's 6 rows resize the window.
     let px = |x: f32, y: i32| f.hit_px(x as i32, y);
-    assert_eq!(px(plus.x.0 + 5.0, 12), HTCAPTION, "just above the + button");
-    assert_eq!(px(plus.x.0 + 5.0, 13), HTCLIENT, "its first row");
-    assert_eq!(px(plus.x.0 + 5.0, 36), HTCLIENT, "its last row");
-    assert_eq!(px(plus.x.0 + 5.0, 37), HTCAPTION, "just below it");
+    assert_eq!(px(plus.x.0 + 5.0, 5), HTTOP, "just above the + button");
+    assert_eq!(px(plus.x.0 + 5.0, 6), HTCLIENT, "its first row");
+    assert_eq!(px(plus.x.0 + 5.0, 33), HTCLIENT, "its last row");
+    assert_eq!(px(plus.x.0 + 5.0, 34), HTCAPTION, "just below it");
     assert_eq!(
-        px(50.0, 7),
+        px(50.0, 5),
         HTTOP,
-        "the band is 8 rows from the window's top"
+        "the band is 6 rows from the window's top"
     );
-    assert_eq!(px(50.0, 8), HTCAPTION, "over the tab");
-    assert_eq!(px(50.0, 9), HTCLIENT, "the tab's first row");
-    assert_eq!(px(50.0, 40), HTCLIENT, "the tab's last row");
-    assert_eq!(f.window.content_rect().unwrap().y.0, 73.0);
+    assert_eq!(px(50.0, 6), HTCLIENT, "the tab's first row");
+    assert_eq!(px(50.0, 39), HTCLIENT, "the tab's last row");
+    assert_eq!(f.window.content_rect().unwrap().y.0, 72.0);
 }
 
 /// The down caret sat right of the + button. Its place now drags the window.
@@ -1928,7 +1940,7 @@ fn the_row_starts_one_device_pixel_down_at_each_scale() {
         let scale = dpi as f32 / 96.0;
         let plus = f.window.with_strip(|s| s.plus_rect()).unwrap();
         assert!(
-            (plus.y.0 * scale - (12.0 * scale + 1.0)).abs() < 0.01,
+            (plus.y.0 * scale - (5.0 * scale + 1.0)).abs() < 0.01,
             "{dpi}: {}",
             plus.y.0
         );
@@ -1940,22 +1952,23 @@ fn maximized_and_full_screen_do_not_shift() {
     let f = fixture(None);
     set_maximized_style(&f);
     f.send(WM_SIZE, 0, 0);
-    assert_eq!(f.window.with_strip(|s| s.plus_rect().y.0).unwrap(), 4.0);
-    assert_eq!(f.window.content_rect().unwrap().y.0, 64.0);
+    // As in Chrome, the tabs, the + and the bar sit at the same place in every mode.
+    assert_eq!(f.window.with_strip(|s| s.plus_rect().y.0).unwrap(), 6.0);
+    assert_eq!(f.window.content_rect().unwrap().y.0, 72.0);
     let g = fixture(None);
     full_screen_key(&g, false);
-    assert_eq!(g.window.with_strip(|s| s.plus_rect().y.0).unwrap(), 4.0);
-    assert_eq!(g.window.content_rect().unwrap().y.0, 64.0);
+    assert_eq!(g.window.with_strip(|s| s.plus_rect().y.0).unwrap(), 6.0);
+    assert_eq!(g.window.content_rect().unwrap().y.0, 72.0);
     full_screen_key(&g, false);
-    assert_eq!(g.window.with_strip(|s| s.plus_rect().y.0).unwrap(), 13.0);
-    assert_eq!(g.window.content_rect().unwrap().y.0, 73.0);
+    assert_eq!(g.window.with_strip(|s| s.plus_rect().y.0).unwrap(), 6.0);
+    assert_eq!(g.window.content_rect().unwrap().y.0, 72.0);
 }
 
 #[test]
 fn menu_bar_is_client_area_and_stops_at_the_content_edge() {
     let f = fixture(None);
     let top = f.window.content_rect().unwrap().y.0 - 32.0;
-    assert_eq!(top, 41.0);
+    assert_eq!(top, 40.0);
     assert_eq!(f.hit(50.0, top + 0.1), HTCLIENT);
     assert_eq!(f.hit(f.width_dips() - 5.0, top + 31.9), HTCLIENT);
     assert_eq!(f.hit(50.0, top + 32.0), HTCLIENT);

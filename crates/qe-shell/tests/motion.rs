@@ -2577,3 +2577,68 @@ fn middle_click_still_closes_tab_with_hidden_x() {
             .contains(&ShellEvent::CloseTabRequested(new))
     );
 }
+
+#[test]
+fn a_hover_card_waits_like_chromes_then_follows_the_pointer_from_tab_to_tab() {
+    let f = fixture(Some(false));
+    // A hidden window gets a leave notice at once; the test sends its own.
+    f.window.set_leave_by_test(true).unwrap();
+    f.tabs(3);
+    let ids: Vec<_> = f
+        .window
+        .with_strip(|s| s.tabs().iter().map(Tab::id).collect())
+        .unwrap();
+    let (first, second, y, slot) = f
+        .window
+        .with_strip(|s| {
+            let r = s.tab_rects().to_vec();
+            // Tests never take focus; a card shows only on the active window.
+            s.set_window_active(true);
+            s.tabs_mut()[1].detail = "C:\\Notes".into();
+            (
+                (r[1].x.0 + 20.0) as i32,
+                (r[2].x.0 + 20.0) as i32,
+                (r[1].y.0 + 10.0) as i32,
+                r[1],
+            )
+        })
+        .unwrap();
+    f.window.set_test_cursor(Some((first, y))).unwrap();
+    f.post(WM_MOUSEMOVE, 0, pack(first, y));
+    pump();
+    assert_eq!(f.window.hover_card().unwrap(), None, "it waits first");
+    assert_eq!(f.window.hover_card_waiting().unwrap(), Some(ids[1]));
+    f.window.hover_card_tick().unwrap();
+    let (tab, text) = f.window.hover_card().unwrap().expect("a card after the wait");
+    assert_eq!(tab, ids[1]);
+    assert_eq!(text.title, "Tab 1");
+    assert_eq!(text.detail, "C:\\Notes");
+    // Chrome's card is 256 wide and starts at the tab's left edge, under the strip.
+    let card = f.window.hover_card_bounds().unwrap().unwrap();
+    assert_eq!(card.right - card.left, 256);
+    let mut origin = POINT { x: 0, y: 0 };
+    let _ = unsafe { ClientToScreen(f.hwnd(), &mut origin) };
+    assert_eq!(card.left - origin.x, (slot.x.0 - 9.0) as i32);
+    assert_eq!(card.top - origin.y, 41);
+    // The next tab takes the card at once, with no second wait.
+    f.window.set_test_cursor(Some((second, y))).unwrap();
+    f.post(WM_MOUSEMOVE, 0, pack(second, y));
+    pump();
+    assert_eq!(f.window.hover_card().unwrap().map(|c| c.0), Some(ids[2]));
+    // A press ends it.
+    f.post(WM_LBUTTONDOWN, 1, pack(second, y));
+    pump();
+    assert_eq!(f.window.hover_card().unwrap(), None);
+    f.post(WM_LBUTTONUP, 0, pack(second, y));
+    pump();
+    // Leaving the row ends it too.
+    f.window.set_test_cursor(Some((first, y))).unwrap();
+    f.post(WM_MOUSEMOVE, 0, pack(first, y));
+    pump();
+    f.window.hover_card_tick().unwrap();
+    assert!(f.window.hover_card().unwrap().is_some());
+    f.window.set_test_cursor(None).unwrap();
+    f.post(WM_MOUSELEAVE, 0, 0);
+    pump();
+    assert_eq!(f.window.hover_card().unwrap(), None);
+}

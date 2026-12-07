@@ -6,7 +6,7 @@ use qe_api::{
 };
 use qe_shell::{
     CONTENT_WIDGET, CaptionHit, ContrastColors, FrameMode, ShellEvent, ShellTokens, Tab, TabId,
-    TabStrip, caption_hit, maximized_insets,
+    TabStrip, caption_hit, card_delay_ms, maximized_insets,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -1896,4 +1896,38 @@ fn a_middle_release_with_no_press_belongs_to_whatever_is_under_it() {
     assert_eq!(middle_up(&mut s, first, 300.0).0, Handled::No);
     assert_eq!(middle_down(&mut s, first, 300.0).0, Handled::No);
     assert!(!s.holds_mouse(), "the text area owns this press");
+}
+
+#[test]
+fn a_hover_card_waits_as_long_as_chromes() {
+    // Chrome: 300 ms, plus 500 more the wider the tabs, plus 500 at full width.
+    assert_eq!(card_delay_ms(46.0), 300.0, "a tab 64 wide");
+    assert!((card_delay_ms(238.0) - 1300.0).abs() < 1e-9, "a tab 256 wide");
+    let mid = card_delay_ms(120.0);
+    assert!(mid > 300.0 && mid < 800.0, "{mid}");
+}
+
+#[test]
+fn a_hover_card_is_for_the_tab_under_the_pointer_while_nothing_is_pressed() {
+    let mut s = strip(3, 800.0);
+    assert_eq!(s.card_target(), None);
+    let b = s.tab_rects()[1];
+    mv(&mut s, b.x.0 + 20.0, 20.0);
+    assert_eq!(s.card_target(), Some((s.tab_id(1).unwrap(), b)));
+    // On its X too.
+    mv(&mut s, b.x.0 + b.width.0 - 19.0, 20.0);
+    assert_eq!(s.card_target().map(|t| t.0), s.tab_id(1));
+    // Not over the + or the empty row.
+    let plus = s.plus_rect();
+    mv(&mut s, plus.x.0 + 10.0, 20.0);
+    assert_eq!(s.card_target(), None);
+    // Not while a press holds the mouse.
+    mv(&mut s, b.x.0 + 20.0, 20.0);
+    down(&mut s, b.x.0 + 20.0, 20.0);
+    assert_eq!(s.card_target(), None);
+    up(&mut s, b.x.0 + 20.0, 20.0);
+    // Not in a window in the background.
+    mv(&mut s, b.x.0 + 20.0, 20.0);
+    s.set_window_active(false);
+    assert_eq!(s.card_target(), None);
 }

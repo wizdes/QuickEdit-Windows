@@ -475,6 +475,37 @@ impl PopupWindow {
             },
         )
     }
+    /// Creates a popup that only shows, hidden: it takes no mouse capture and no focus,
+    /// and no press outside it ends it. Its owner moves and hides it. A tab's hover card
+    /// uses this.
+    pub fn create_passive(
+        owner: HWND,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> windows::core::Result<Self> {
+        let group = Rc::new(PopupGroup {
+            owner,
+            root: Cell::new(HWND::default()),
+            members: RefCell::new(Vec::new()),
+            restore_focus: Cell::new(None),
+            armed: Cell::new(false),
+            dismissed: Cell::new(None),
+            problems: RefCell::new(Vec::new()),
+        });
+        Self::create_in(
+            group,
+            owner,
+            false,
+            RECT {
+                left: x,
+                top: y,
+                right: x + width,
+                bottom: y + height,
+            },
+        )
+    }
     /// Creates another level of this popup's group, hidden, owned by this popup.
     pub fn create_level(
         &self,

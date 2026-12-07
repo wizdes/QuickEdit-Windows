@@ -490,3 +490,62 @@ fn saved_images_of_the_active_tab_joining_the_bar() {
         }
     }
 }
+
+/// The tab hover card: Chrome's title over its folder line, 256 wide.
+fn render_card(text: &qe_shell::CardText, name: &str, dpi: u32) -> Bitmap {
+    let scale = dpi as f32 / 96.0;
+    let theme = theme_for(name);
+    let contrast = (name == "contrast").then(contrast);
+    let (w, h) = qe_shell::card_size(text, &RealMeasurer);
+    let mut list = DisplayList::default();
+    qe_shell::draw_card(&mut list, text, &theme, contrast, &RealMeasurer, scale);
+    let mut renderer =
+        BitmapRenderer::new((w * scale).round() as u32, (h * scale).round() as u32).unwrap();
+    renderer.set_dpi(dpi).unwrap();
+    renderer
+        .set_text_settings(TextSettings::reference())
+        .unwrap();
+    renderer.begin_frame().unwrap();
+    renderer.draw(&list).unwrap();
+    renderer.end_frame().unwrap();
+    renderer.bitmap().unwrap()
+}
+
+#[test]
+fn saved_images_of_the_hover_card() {
+    let short = qe_shell::CardText {
+        title: "notes.txt".into(),
+        detail: "C:\\Users\\me\\Documents".into(),
+    };
+    let long = qe_shell::CardText {
+        title: "A very long file name that goes on past the edge of the card.txt".into(),
+        detail: "Not saved".into(),
+    };
+    for name in ["light", "dark", "contrast"] {
+        for dpi in [96, 192] {
+            for (kind, text) in [("short", &short), ("long", &long)] {
+                let image = render_card(text, name, dpi);
+                let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/images")
+                    .join(format!("hover-card-{kind}-{name}-{dpi}.png"));
+                if std::env::var_os("QE_SHELL_UPDATE_IMAGES").is_some() {
+                    std::fs::write(&path, encode_png(&image)).unwrap();
+                }
+                let saved = decode_own_png(&std::fs::read(&path).unwrap());
+                let current = raw_pixels(&image);
+                assert_eq!(saved.len(), current.len(), "{}", path.display());
+                // Same allowance as the row's pictures: DirectWrite moves a few glyph values.
+                let far = saved
+                    .iter()
+                    .zip(&current)
+                    .filter(|(a, b)| a.abs_diff(**b) > 3)
+                    .count();
+                assert!(
+                    far <= saved.len() / 10_000,
+                    "{} differs in {far} channels",
+                    path.display()
+                );
+            }
+        }
+    }
+}

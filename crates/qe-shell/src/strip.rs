@@ -17,6 +17,8 @@ pub struct TabId(pub u64);
 pub struct Tab {
     pub title: String,
     pub dirty: bool,
+    /// The second line of the tab's hover card: where the file is. Chrome shows the site.
+    pub detail: String,
     id: TabId,
 }
 impl Tab {
@@ -24,6 +26,7 @@ impl Tab {
         Self {
             title: title.into(),
             dirty: false,
+            detail: String::new(),
             id: TabId(0),
         }
     }
@@ -509,6 +512,14 @@ fn union_rect(a: Option<Rect>, b: Rect) -> Rect {
             r(left, top, right - left, bottom - top)
         }
     }
+}
+/// How long the pointer rests on a tab before its card shows, from the width of the
+/// slots. Chrome's rule (`tab_hover_card_controller.cc`): 300 ms, plus more the wider the
+/// tabs, plus 500 at full width, so that a card does not jump up while the pointer passes.
+pub fn card_delay_ms(slot_width: f32) -> f64 {
+    let width = f64::from(slot_width) + 18.0;
+    let grow = 500.0 * (width - 64.0 + 1.0).max(1.0).ln() / 193f64.ln();
+    300.0 + grow + if width >= 256.0 { 500.0 } else { 0.0 }
 }
 /// `top` laid over `base`, as one color with the alpha of `base`.
 fn over(base: Color, top: Color) -> Color {
@@ -2233,6 +2244,23 @@ impl TabStrip {
             }
             _ => color,
         }
+    }
+    /// The tab that wants a hover card, and its slot: the tab under the pointer in an
+    /// active window, while nothing is pressed, dragged or moving. Chrome hides its card
+    /// for each of these.
+    pub fn card_target(&self) -> Option<(TabId, Rect)> {
+        if self.pressed != CaptionHit::None
+            || self.drag.is_some()
+            || self.capturing
+            || !self.window_active
+            || self.is_moving()
+        {
+            return None;
+        }
+        let (CaptionHit::Tab(i) | CaptionHit::TabClose(i)) = self.hover else {
+            return None;
+        };
+        Some((self.tabs.get(i)?.id, *self.tab_rects.get(i)?))
     }
     /// True when the pointer is on this tab or on its X.
     fn hovering(&self, index: usize) -> bool {

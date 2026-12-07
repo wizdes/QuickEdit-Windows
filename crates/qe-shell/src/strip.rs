@@ -558,7 +558,15 @@ pub struct TabStrip {
     tab_width: f32,
     /// The tab width while the pointer stays in the row after a close by mouse. The next tab
     /// then comes under the pointer, so that the next click hits its X. WinUI's rule.
-    held_width: Option<f32>,
+    /// Held as Chrome lays tabs out: a whole width, and how many first tabs get 1 more.
+    held_width: Option<(f32, usize)>,
+    /// A press, key or wheel on this tab used its hover up: no card shows for it until the
+    /// pointer goes to another tab or off the row. Chrome's card waits for a new visit too.
+    card_blocked: Option<TabId>,
+    /// This narrow tab was just selected by a press, so its new X would be under the
+    /// pointer, and a double click's second press would close it. Its X waits until the
+    /// pointer leaves the tab.
+    x_guard: Option<TabId>,
     /// While set, the row keeps this overflow state and its scroll place, whatever the list
     /// says. A close by mouse sets it when the next tab would not come under the pointer.
     held_row: Option<bool>,
@@ -605,6 +613,8 @@ impl TabStrip {
             bounds: Rect::default(),
             tab_width: light_tokens().max_width,
             held_width: None,
+            card_blocked: None,
+            x_guard: None,
             held_row: None,
             pointer: None,
             pointer_in_row: false,
@@ -849,7 +859,7 @@ impl TabStrip {
         self.tabs.remove(index);
         self.held_row = None;
         self.held_width = if by_pointer {
-            self.width_to_hold(was_rightmost, old_list_width)
+            self.width_to_hold(index, was_rightmost, old_list_width)
         } else {
             None
         };
@@ -919,7 +929,7 @@ impl TabStrip {
         let normal = (self.scroll, self.held_width);
         let (overflow, scroll, width) = row;
         self.held_row = Some(overflow);
-        self.held_width = Some(width);
+        self.held_width = Some((width, 0));
         self.scroll = scroll;
         self.arrange();
         // The row is not kept if that shows no tabs or hides the selected tab.
@@ -936,20 +946,40 @@ impl TabStrip {
     }
     /// The width that the tabs keep after a close by mouse, or nothing if they may fill.
     /// Closing the rightmost tab keeps the list's right end in place, up to the maximum.
-    fn width_to_hold(&self, was_rightmost: bool, old_list_width: f32) -> Option<f32> {
+    fn width_to_hold(
+        &self,
+        closed: usize,
+        was_rightmost: bool,
+        old_list_width: f32,
+    ) -> Option<(f32, usize)> {
         let t = light_tokens();
-        let count = self.tabs.len() as f32;
+        let count = self.tabs.len();
         let available = self.slot_room(t);
-        if count * t.min_width > available {
+        if count as f32 * t.min_width > available {
             return None;
         }
-        let fill = (available / count).clamp(t.min_width, t.max_width);
-        let width = if was_rightmost {
-            (old_list_width / count).min(t.max_width)
+        let fill = (available / count as f32).clamp(t.min_width, t.max_width);
+        let (width, extra) = if was_rightmost {
+            let width = (old_list_width / count as f32).floor().min(t.max_width);
+            let extra = (old_list_width - width * count as f32).round().max(0.0) as usize;
+            (width, if width >= t.max_width { 0 } else { extra.min(count) })
         } else {
-            self.tab_width
+            // `tab_rects` still has the places from before the close. The tabs keep their
+            // whole widths, and the closed tab's extra pixel, if it had one, goes.
+            let base = self
+                .tab_rects
+                .iter()
+                .map(|b| b.width.0)
+                .fold(f32::INFINITY, f32::min);
+            let extra = self
+                .tab_rects
+                .iter()
+                .filter(|b| b.width.0 > base + 0.5)
+                .count();
+            let extra = if closed < extra { extra - 1 } else { extra };
+            (base, extra.min(count))
         };
-        (width < fill).then_some(width)
+        (width + extra as f32 / (count as f32) < fill).then_some((width, extra))
     }
     /// Ends the hold, and the widths jump, as WinUI's do. No motion follows.
     fn release_hold(&mut self, ctx: &mut ViewContext) {
@@ -1543,7 +1573,8 @@ impl TabStrip {
     /// Chrome shows the X of the active tab always, and of another tab only when it is
     /// wide enough for its title too.
     fn shows_close(&self, index: usize, b: Rect, t: ShellTokens) -> bool {
-        index == self.active || b.width.0 >= t.close_min_slot
+        let guarded = self.x_guard.is_some() && self.x_guard == self.tab_id(index);
+        (index == self.active && !guarded) || b.width.0 >= t.close_min_slot
     }
     fn look(&self, hit: CaptionHit) -> Look {
         if self.pressed == hit && self.hover == hit {
@@ -1572,7 +1603,7 @@ impl TabStrip {
         // each (`tab_strip_layout.cc`), so every edge lands on a whole pixel.
         let fit = (available / count as f32).floor();
         let (width, extra) = match self.held_width {
-            Some(held) => (held, 0),
+            Some((held, extra)) => (held, extra.min(count)),
             None if fit >= t.max_width => (t.max_width, 0),
             None => {
                 let width = fit.max(t.min_width);
@@ -1684,6 +1715,11 @@ impl TabStrip {
             Some(CaptionHit::Tab(i) | CaptionHit::TabClose(i)) if i >= count => {
                 Some(CaptionHit::Tab(count - 1))
             }
+            Some(CaptionHit::TabClose(i))
+                if !self.shows_close(i, self.tab_rects[i], light_tokens()) =>
+            {
+                Some(CaptionHit::Tab(i))
+            }
             Some(CaptionHit::ScrollLeft | CaptionHit::ScrollRight) if !self.overflow => {
                 Some(CaptionHit::NewTab)
             }
@@ -1696,9 +1732,11 @@ impl TabStrip {
         if self.overflow {
             out.push(CaptionHit::ScrollLeft);
         }
+        let t = light_tokens();
         for i in 0..self.tabs.len() {
             out.push(CaptionHit::Tab(i));
-            if with_close {
+            // An X that is not drawn is no stop.
+            if with_close && self.shows_close(i, self.tab_rects[i], t) {
                 out.push(CaptionHit::TabClose(i));
             }
         }
@@ -1874,6 +1912,16 @@ impl TabStrip {
         self.pointer_in_row = self.in_hold_zone(at);
         let hit = self.drawn_hit_test(at);
         self.drawn_press = (hit != self.hit_test(at)).then_some((at, hit));
+        if let CaptionHit::Tab(i) | CaptionHit::TabClose(i) = hit {
+            self.card_blocked = self.tab_id(i);
+        }
+        if let CaptionHit::Tab(i) = hit
+            && left
+            && i != self.active
+            && self.tab_rects[i].width.0 < light_tokens().close_min_slot
+        {
+            self.x_guard = self.tab_id(i);
+        }
         // Any other press ends a middle press. A left press on a target below keeps the
         // capture: a release here would end that new press too, through `capture_lost`.
         if self.middle_press.take().is_some()
@@ -2135,7 +2183,11 @@ impl TabStrip {
                 }
                 self.focused_key(virtual_key, modifiers, repeat, ctx)
             }
-            InputKind::MouseMove { at } => self.mouse_move(at, ctx),
+            InputKind::MouseMove { at } => {
+                let handled = self.mouse_move(at, ctx);
+                self.end_tab_visit(ctx);
+                handled
+            }
             InputKind::MouseDown { at, button, .. } => self.mouse_down(at, button, ctx),
             InputKind::MouseUp {
                 at,
@@ -2260,7 +2312,42 @@ impl TabStrip {
         let (CaptionHit::Tab(i) | CaptionHit::TabClose(i)) = self.hover else {
             return None;
         };
-        Some((self.tabs.get(i)?.id, *self.tab_rects.get(i)?))
+        let id = self.tabs.get(i)?.id;
+        if self.card_blocked == Some(id) {
+            return None;
+        }
+        Some((id, *self.tab_rects.get(i)?))
+    }
+    /// A key or the wheel: the tab under the pointer gets no card until a new visit.
+    pub fn block_card(&mut self) {
+        if let CaptionHit::Tab(i) | CaptionHit::TabClose(i) = self.hover {
+            self.card_blocked = self.tab_id(i);
+        }
+    }
+    /// The pointer went to the menu bar: a later visit to a tab is a new one.
+    pub fn forget_tab_visit(&mut self, ctx: &mut ViewContext) {
+        self.card_blocked = None;
+        if self.x_guard.take().is_some() {
+            ctx.invalidate(self.row_rect());
+        }
+    }
+    /// After a move: a tab the pointer is no longer on loses its block and its guard. A
+    /// press holds both until it ends.
+    fn end_tab_visit(&mut self, ctx: &mut ViewContext) {
+        if self.capturing {
+            return;
+        }
+        let on = match self.hover {
+            CaptionHit::Tab(i) | CaptionHit::TabClose(i) => self.tab_id(i),
+            _ => None,
+        };
+        if self.card_blocked != on {
+            self.card_blocked = None;
+        }
+        if self.x_guard.is_some() && self.x_guard != on {
+            self.x_guard = None;
+            ctx.invalidate(self.row_rect());
+        }
     }
     /// True when the pointer is on this tab or on its X.
     fn hovering(&self, index: usize) -> bool {
@@ -2318,9 +2405,35 @@ impl TabStrip {
             });
         }
         let (others, active): (Vec<_>, Vec<_>) =
-            shown.into_iter().partition(|&(i, _)| i != self.active);
-        for (i, b) in others.into_iter().chain(active) {
+            shown.iter().copied().partition(|&(i, _)| i != self.active);
+        for &(i, b) in others.iter().chain(&active) {
             self.draw_tab(list, i, b, t, measure);
+        }
+        // The active tab's curves are cut out with the row's color, and that would cut a
+        // corner off the hover shape next to it. Chrome's curve is only a shape, so the
+        // hover shape shows in the cut: it goes again, inside the curve's square only.
+        if let Some(&(_, a)) = active.first() {
+            let bottom = self.row_rect().y.0 + self.row_rect().height.0;
+            let body_x = a.x.0 + t.flare - t.overlap / 2.0;
+            let body_right = a.x.0 + a.width.0 - (t.flare - t.overlap / 2.0);
+            let corners = [
+                (self.active.checked_sub(1), r(body_x - t.flare, bottom - t.flare, t.flare, t.flare)),
+                (Some(self.active + 1), r(body_right, bottom - t.flare, t.flare, t.flare)),
+            ];
+            for (neighbor, corner) in corners {
+                let Some(&(n, b)) = neighbor.and_then(|n| shown.iter().find(|&&(i, _)| i == n))
+                else {
+                    continue;
+                };
+                let look = self.look(CaptionHit::Tab(n));
+                let hovered = look == Look::Pressed
+                    || self.hovering(n) && self.pressed == CaptionHit::None;
+                if hovered {
+                    list.push(DrawCommand::PushClip(corner));
+                    self.hover_shape(list, t, Self::hover_area(b, t));
+                    list.push(DrawCommand::PopClip);
+                }
+            }
         }
         list.push(DrawCommand::PopClip);
     }
@@ -2417,7 +2530,7 @@ impl TabStrip {
             bottom - b.y.0,
         );
         let contrast = self.contrast.is_some();
-        let hover_area = r(body.x.0, body.y.0, body.width.0, 28.0);
+        let hover_area = Self::hover_area(b, t);
         let mut under = t.row;
         if active {
             // The box runs past the row's bottom, and the clip cuts it there. So only the
@@ -2448,20 +2561,11 @@ impl TabStrip {
                 list.push(DrawCommand::PopClip);
             }
             under = fill;
-        } else if contrast && look != Look::Rest {
-            list.push(DrawCommand::StrokeRect {
-                rect: hover_area,
-                radius: Dip(t.radius),
-                width: Dip(1.0),
-                color: t.tab_hover,
-            });
         } else if look != Look::Rest {
-            list.push(DrawCommand::RoundedRect {
-                rect: hover_area,
-                radius: Dip(t.radius),
-                color: t.tab_hover,
-            });
-            under = over(t.row, t.tab_hover);
+            self.hover_shape(list, t, hover_area);
+            if !contrast {
+                under = over(t.row, t.tab_hover);
+            }
         }
         let on_highlight = contrast && active;
         let ink = if on_highlight {
@@ -2473,7 +2577,8 @@ impl TabStrip {
         };
         let close = Self::close_box_in(b, t);
         let text_x = b.x.0 + t.text_inset;
-        let text_end = if tab.show_close {
+        // The X's place stays taken while the tab is unsaved: its dot shows there.
+        let text_end = if tab.show_close || tab.dirty {
             close.x.0 - 8.0
         } else {
             b.x.0 + b.width.0 - t.text_inset
@@ -2488,7 +2593,16 @@ impl TabStrip {
             ink,
             under,
         );
+        let dot = r(close.x.0 + 5.0, close.y.0 + 5.0, 6.0, 6.0);
         if !tab.show_close {
+            // A tab too narrow for its X still says it is unsaved.
+            if tab.dirty {
+                list.push(DrawCommand::RoundedRect {
+                    rect: dot,
+                    radius: Dip(3.0),
+                    color: ink,
+                });
+            }
             return body;
         }
         match tab.close_look {
@@ -2515,7 +2629,7 @@ impl TabStrip {
         }
         if tab.dirty && !tab.hovering {
             list.push(DrawCommand::RoundedRect {
-                rect: r(close.x.0 + 5.0, close.y.0 + 5.0, 6.0, 6.0),
+                rect: dot,
                 radius: Dip(3.0),
                 color: ink,
             });
@@ -2537,6 +2651,29 @@ impl TabStrip {
             }
         }
         body
+    }
+    /// The shape under the pointer on a tab that is not active: Chrome's fill, or an
+    /// outline in high contrast.
+    fn hover_shape(&self, list: &mut DisplayList, t: ShellTokens, area: Rect) {
+        if self.contrast.is_some() {
+            list.push(DrawCommand::StrokeRect {
+                rect: area,
+                radius: Dip(t.radius),
+                width: Dip(1.0),
+                color: t.tab_hover,
+            });
+        } else {
+            list.push(DrawCommand::RoundedRect {
+                rect: area,
+                radius: Dip(t.radius),
+                color: t.tab_hover,
+            });
+        }
+    }
+    /// Where a tab whose slot is `b` draws its hover shape: its body's top 28.
+    fn hover_area(b: Rect, t: ShellTokens) -> Rect {
+        let inset = t.flare - t.overlap / 2.0;
+        r(b.x.0 + inset, b.y.0, b.width.0 - 2.0 * inset, 28.0)
     }
     /// A title that does not fit fades out over its last 20, as Chrome's do, in place of
     /// an ellipsis. Steps of one device pixel in the color under it make the fade.

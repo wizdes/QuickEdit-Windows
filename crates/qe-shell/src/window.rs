@@ -584,10 +584,19 @@ const CARD_QUICK_MS: f64 = 300.0;
 /// A tab's hover card on screen.
 struct CardHost {
     popup: PopupWindow,
-    tab: TabId,
-    text: CardText,
+    want: CardWant,
     /// The paint handler copies this to the window.
     _renderer: Rc<RefCell<Box<dyn Renderer>>>,
+}
+/// Everything a shown card was drawn from. When any part changes, the card is drawn again.
+#[derive(Clone, PartialEq)]
+struct CardWant {
+    tab: TabId,
+    slot: ApiRect,
+    text: CardText,
+    scale: f32,
+    theme: Theme,
+    contrast: Option<ContrastColors>,
 }
 /// A timer's message time has a grain of about 16 ms, so the delay gets this on top.
 const MENU_TIMER_MARGIN_MS: u32 = 20;
@@ -887,16 +896,32 @@ impl Shared {
             ctx.invalidate(state.strip.row_rect());
         }
     }
-    /// The tab the row wants a card for, its slot, and what the card says.
-    fn card_wanted(&self) -> Option<(TabId, ApiRect, CardText)> {
-        let state = self.state.try_borrow().ok()?;
-        let (id, slot) = state.strip.card_target()?;
-        let tab = &state.strip.tabs()[state.strip.index_of(id)?];
-        let text = CardText {
-            title: tab.title.clone(),
-            detail: tab.detail.clone(),
+    /// The card the row wants now, if any. `Err` means the state is in use further up this
+    /// call, so nothing can be known now and nothing changes.
+    fn card_wanted(&self) -> Result<Option<CardWant>, ()> {
+        let state = self.state.try_borrow().map_err(|_| ())?;
+        // An open menu sits right under the row, and the card would cover it.
+        if self.menu_active.get() {
+            return Ok(None);
+        }
+        let Some((tab, slot)) = state.strip.card_target() else {
+            return Ok(None);
         };
-        Some((id, slot, text))
+        let Some(index) = state.strip.index_of(tab) else {
+            return Ok(None);
+        };
+        let shown = &state.strip.tabs()[index];
+        Ok(Some(CardWant {
+            tab,
+            slot,
+            text: CardText {
+                title: shown.title.clone(),
+                detail: shown.detail.clone(),
+            },
+            scale: self.scale(),
+            theme: state.theme,
+            contrast: state.contrast,
+        }))
     }
     /// Shows, moves or hides the tab hover card to match the row. Chrome waits before the
     /// first card, and moves an open card to the next tab at once.
@@ -904,28 +929,31 @@ impl Shared {
         let Ok(shown) = self
             .card
             .try_borrow()
-            .map(|card| card.as_ref().map(|c| (c.tab, c.text.clone())))
+            .map(|card| card.as_ref().map(|c| c.want.clone()))
         else {
             return;
         };
+        let Ok(wanted) = self.card_wanted() else {
+            return;
+        };
         let now = self.clock.borrow().now_ms();
-        match self.card_wanted() {
+        match wanted {
             None => {
                 self.stop_card_wait();
                 if shown.is_some() {
                     self.hide_card(now);
                 }
             }
-            Some((id, _, text)) if shown.as_ref() == Some(&(id, text.clone())) => {}
-            Some((id, slot, text)) => {
+            Some(want) if shown.as_ref() == Some(&want) => {}
+            Some(want) => {
                 if shown.is_some() || now - self.card_gone_at.get() < CARD_QUICK_MS {
                     self.stop_card_wait();
-                    self.show_card(id, slot, text);
-                } else if self.card_waiting.get() != Some(id) {
-                    let width = self
-                        .state
-                        .try_borrow()
-                        .map_or(0.0, |state| state.strip.tab_width());
+                    self.show_card(want);
+                } else if self.card_waiting.get() != Some(want.tab) {
+                    let Ok(width) = self.state.try_borrow().map(|state| state.strip.tab_width())
+                    else {
+                        return;
+                    };
                     let ms = card_delay_ms(width).round() as u32;
                     // SAFETY: the window is alive, and this runs on its thread.
                     let id_set =
@@ -934,7 +962,7 @@ impl Shared {
                         self.report(win32("SetTimer", windows::core::Error::from_thread()));
                         return;
                     }
-                    self.card_waiting.set(Some(id));
+                    self.card_waiting.set(Some(want.tab));
                 }
             }
         }
@@ -950,10 +978,10 @@ impl Shared {
     fn on_card_timer(&self) {
         let waited = self.card_waiting.get();
         self.stop_card_wait();
-        if let (Some(id), Some((wanted, slot, text))) = (waited, self.card_wanted())
-            && id == wanted
+        if let (Some(id), Ok(Some(want))) = (waited, self.card_wanted())
+            && id == want.tab
         {
-            self.show_card(id, slot, text);
+            self.show_card(want);
         }
     }
     fn hide_card(&self, now: f64) {
@@ -964,16 +992,16 @@ impl Shared {
     }
     /// Draws a card for this tab and shows it under the tab, where Chrome's starts: at the
     /// tab's left edge, half the overlap before its slot, one row under the strip.
-    fn show_card(&self, id: TabId, slot: ApiRect, text: CardText) {
+    fn show_card(&self, want: CardWant) {
         let old = self.card.borrow_mut().take();
         drop(old);
-        let scale = self.scale();
+        let (slot, text, scale) = (want.slot, &want.text, want.scale);
         let drawn = self.with_state(WM_PAINT, |state| {
-            let (width, height) = card_size(&text, state.measurer.as_ref());
+            let (width, height) = card_size(text, state.measurer.as_ref());
             let mut list = DisplayList::default();
             draw_card(
                 &mut list,
-                &text,
+                text,
                 &state.theme,
                 state.contrast,
                 state.measurer.as_ref(),
@@ -995,7 +1023,10 @@ impl Shared {
             y: (top * scale).round() as i32,
         };
         // SAFETY: `at` is a valid point, and the window is alive.
-        let _ = unsafe { ClientToScreen(owner, &mut at) };
+        if !unsafe { ClientToScreen(owner, &mut at) }.as_bool() {
+            self.report(win32("ClientToScreen", windows::core::Error::from_thread()));
+            return;
+        }
         let made = {
             let mut factory = self.popup_renderers.borrow_mut();
             match factory.as_mut() {
@@ -1029,6 +1060,10 @@ impl Shared {
                     return;
                 }
             };
+        // Square corners and no dark frame are worth a report, not a missing card.
+        if let Some(error) = popup.decoration_error() {
+            self.report(win32("DwmSetWindowAttribute", error.clone()));
+        }
         let renderer = Rc::new(RefCell::new(renderer));
         let painted = renderer.clone();
         popup.set_paint_handler(Box::new(move |dc, rect| {
@@ -1065,8 +1100,7 @@ impl Shared {
         }
         *self.card.borrow_mut() = Some(CardHost {
             popup,
-            tab: id,
-            text,
+            want,
             _renderer: renderer,
         });
     }
@@ -1313,6 +1347,7 @@ impl Shared {
                         // The pointer is on the bar now, so nothing on the row is under it.
                         if matches!(event.kind, InputKind::MouseMove { .. }) {
                             state.strip.pointer_left(&mut ctx);
+                            state.strip.forget_tab_visit(&mut ctx);
                         }
                         Handled::Yes
                     }
@@ -1658,6 +1693,7 @@ impl Shared {
         if changed == Some(true) {
             self.invalidate_all();
         }
+        self.sync_card();
     }
     /// Matches the frame mode, renderer and layout to the client area. A minimized or
     /// empty window keeps what it has: the renderer refuses an empty bitmap.
@@ -1827,6 +1863,8 @@ impl Shared {
             self.report(win32("SetWindowPos", e));
         }
         self.on_size(true);
+        // A card drawn at the old scale is drawn again at the new one.
+        self.sync_card();
     }
     fn on_paint(&self, hwnd: HWND) {
         let mut paint = PAINTSTRUCT::default();
@@ -2162,6 +2200,7 @@ impl Shared {
             );
         }
         self.menu_active.set(true);
+        self.sync_card();
         let now = self.clock.borrow().now_ms();
         let synced = run.sync(now);
         let made = run.root().is_some();
@@ -2556,7 +2595,10 @@ impl Shared {
                 // A key may reach only a menu. A later close is not the mouse's.
                 if let Ok(mut state) = self.state.try_borrow_mut() {
                     state.strip.forget_pointer_close();
+                    // Chrome puts its card away at a key.
+                    state.strip.block_card();
                 }
+                self.sync_card();
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
             | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {
@@ -2754,6 +2796,9 @@ impl Shared {
                 LRESULT(0)
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                if let Ok(mut state) = self.state.try_borrow_mut() {
+                    state.strip.block_card();
+                }
                 let at = self.dips(self.screen_to_client(xy(l)));
                 let notches = f32::from((w.0 >> 16) as i16) / WHEEL_DELTA as f32;
                 let (delta_x, delta_y) = if msg == WM_MOUSEWHEEL {
@@ -3276,7 +3321,7 @@ impl ShellHandle {
     pub fn hover_card(&self) -> Result<Option<(TabId, CardText)>, ShellError> {
         let shared = self.live()?;
         let card = shared.card.borrow();
-        Ok(card.as_ref().map(|c| (c.tab, c.text.clone())))
+        Ok(card.as_ref().map(|c| (c.want.tab, c.want.text.clone())))
     }
     /// For a test: the tab whose card waits for its timer.
     #[doc(hidden)]

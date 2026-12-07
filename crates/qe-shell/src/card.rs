@@ -76,6 +76,15 @@ pub fn draw_card(
         rect: rect(0.0, 0.0, width, height),
         color: c.fill,
     });
+    if let Some(contrast) = contrast {
+        // Black on a black editor needs an edge to be seen.
+        list.push(DrawCommand::StrokeRect {
+            rect: rect(0.0, 0.0, width, height),
+            radius: Dip(0.0),
+            width: Dip(1.0),
+            color: contrast.window_text,
+        });
+    }
     let room = width - 2.0 * PADDING;
     let mut top = PADDING;
     let lines = [

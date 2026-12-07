@@ -441,8 +441,8 @@ fn overflow_tab_stops_include_scroll_buttons_and_enter_on_close_asks() {
         s.take_events(),
         vec![ShellEvent::CloseTabRequested(s.tab_id(0).unwrap())]
     );
+    // Tab 39 is too narrow for its X, so no stop is there.
     s.set_focused(Some(CaptionHit::Tab(39)));
-    key(&mut s, VK_TAB, Modifiers::default());
     key(&mut s, VK_TAB, Modifiers::default());
     assert_eq!(s.focused(), Some(CaptionHit::ScrollRight));
 }
@@ -1930,4 +1930,103 @@ fn a_hover_card_is_for_the_tab_under_the_pointer_while_nothing_is_pressed() {
     mv(&mut s, b.x.0 + 20.0, 20.0);
     s.set_window_active(false);
     assert_eq!(s.card_target(), None);
+}
+
+/// The center of the X a tab would have: Chrome's circle ends 20 before the tab view does.
+fn x_center(s: &TabStrip, i: usize) -> f32 {
+    let b = s.tab_rects()[i];
+    b.x.0 + b.width.0 - 19.0
+}
+fn six_dip_dots(list: &DisplayList) -> usize {
+    list.commands
+        .iter()
+        .filter(|command| matches!(command, DrawCommand::RoundedRect { rect, radius, .. } if rect.width.0 == 6.0 && rect.height.0 == 6.0 && radius.0 == 3.0))
+        .count()
+}
+
+#[test]
+fn a_narrow_background_tab_still_shows_its_unsaved_dot() {
+    let mut s = strip(12, 900.0);
+    assert!(s.tab_rects()[3].width.0 < 90.0, "too narrow for an X");
+    assert_eq!(six_dip_dots(&draw(&s, ThemeKind::Light)), 0);
+    s.tabs_mut()[3].dirty = true;
+    assert_eq!(six_dip_dots(&draw(&s, ThemeKind::Light)), 1);
+}
+
+#[test]
+fn a_second_click_on_a_narrow_tab_just_selected_does_not_close_it() {
+    let mut s = strip(12, 900.0);
+    let (x, y) = (x_center(&s, 3), 19.0);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::Tab(3), "no X yet");
+    down(&mut s, x, y);
+    up(&mut s, x, y);
+    assert_eq!(s.take_events(), vec![ShellEvent::SelectTab(s.tab_id(3).unwrap())]);
+    s.select(s.tab_id(3).unwrap());
+    // A double click's second press lands where the active tab's X now is.
+    mv(&mut s, x + 1.0, y);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::Tab(3));
+    down(&mut s, x, y);
+    up(&mut s, x, y);
+    // A click on the active tab selects it again, which changes nothing.
+    assert!(
+        !s.take_events()
+            .iter()
+            .any(|e| matches!(e, ShellEvent::CloseTabRequested(_))),
+        "nothing closes"
+    );
+    // Once the pointer has left the tab, its X works.
+    let away = x_center(&s, 6);
+    mv(&mut s, away, y);
+    mv(&mut s, x, y);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::TabClose(3));
+}
+
+#[test]
+fn closing_by_mouse_keeps_the_next_x_under_the_pointer_when_widths_differ_by_a_pixel() {
+    // A room of 895 for 10 tabs: five of 90 and five of 89.
+    let mut s = strip(10, 1129.0);
+    let widths: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
+    assert_eq!(widths, [90.0, 90.0, 90.0, 90.0, 90.0, 89.0, 89.0, 89.0, 89.0, 89.0]);
+    let (x, y) = (x_center(&s, 2), 19.0);
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::TabClose(2));
+    let closed = s.tab_id(2).unwrap();
+    mv(&mut s, x, y);
+    down(&mut s, x, y);
+    up(&mut s, x, y);
+    assert_eq!(s.take_events(), vec![ShellEvent::CloseTabRequested(closed)]);
+    s.close(closed);
+    assert!(s.width_is_held());
+    assert_eq!(s.hit_test(point(x, y)), CaptionHit::TabClose(2), "the next X is under it");
+    assert_eq!(s.tab_rects()[2].x.0 + s.tab_rects()[2].width.0, x + 19.0);
+}
+
+#[test]
+fn tab_key_skips_an_x_that_is_not_shown() {
+    let mut s = strip(12, 900.0);
+    s.set_focused(Some(CaptionHit::Tab(3)));
+    key(&mut s, VK_TAB, Modifiers::default());
+    assert_eq!(s.focused(), Some(CaptionHit::Tab(4)));
+    // The active tab shows its X, so it is a stop.
+    s.set_focused(Some(CaptionHit::Tab(0)));
+    key(&mut s, VK_TAB, Modifiers::default());
+    assert_eq!(s.focused(), Some(CaptionHit::TabClose(0)));
+}
+
+#[test]
+fn a_click_keeps_the_hover_card_away_until_the_pointer_moves_to_another_tab() {
+    let mut s = strip(3, 800.0);
+    let (first, second, y) = (s.tab_rects()[1].x.0 + 20.0, s.tab_rects()[2].x.0 + 20.0, 19.0);
+    mv(&mut s, first, y);
+    assert_eq!(s.card_target().map(|c| c.0), s.tab_id(1));
+    down(&mut s, first, y);
+    up(&mut s, first, y);
+    s.take_events();
+    mv(&mut s, first + 1.0, y);
+    assert_eq!(s.card_target(), None, "the click used the hover up");
+    mv(&mut s, second, y);
+    assert_eq!(s.card_target().map(|c| c.0), s.tab_id(2));
+    mv(&mut s, first, y);
+    assert_eq!(s.card_target().map(|c| c.0), s.tab_id(1), "a new visit");
+    s.block_card();
+    assert_eq!(s.card_target(), None, "a key or the wheel ends it too");
 }

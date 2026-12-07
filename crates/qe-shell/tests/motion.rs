@@ -608,16 +608,22 @@ fn widths_stay_during_a_close_by_mouse_until_the_pointer_leaves_with_motion_off_
         let mut s = narrow_strip(8);
         let width = s.tab_width();
         assert!(width < 240.0);
+        // Each tab keeps its own whole width, as Chrome's do: the closed tab's goes.
+        let mut widths: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
         let (x, y) = x_of(&s, 1);
         click(&mut s, x, y, button);
         assert_eq!(s.tabs().len(), 7);
-        assert_eq!(s.tab_width(), width, "the width holds");
+        widths.remove(1);
+        let now: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
+        assert_eq!(now, widths, "the widths hold");
         assert!(s.width_is_held());
         // The same place closes the next tab, again and again.
         for count in [6, 5] {
             click(&mut s, x, y, button);
             assert_eq!(s.tabs().len(), count);
-            assert_eq!(s.tab_width(), width);
+            widths.remove(1);
+            let now: Vec<f32> = s.tab_rects().iter().map(|b| b.width.0).collect();
+            assert_eq!(now, widths);
         }
         let plus_held = s.plus_rect().x.0;
         // The pointer leaves.
@@ -2642,3 +2648,87 @@ fn a_hover_card_waits_like_chromes_then_follows_the_pointer_from_tab_to_tab() {
     pump();
     assert_eq!(f.window.hover_card().unwrap(), None);
 }
+
+/// A fixture with three tabs, the row active and leave notices sent by the test, and the
+/// point to hover on each tab.
+fn card_fixture() -> (Fix, Vec<TabId>, Vec<(i32, i32)>) {
+    let f = fixture(Some(false));
+    f.window.set_leave_by_test(true).unwrap();
+    f.tabs(3);
+    let (ids, points) = f
+        .window
+        .with_strip(|s| {
+            s.set_window_active(true);
+            let ids: Vec<TabId> = s.tabs().iter().map(Tab::id).collect();
+            let points = s
+                .tab_rects()
+                .iter()
+                .map(|r| ((r.x.0 + 20.0) as i32, (r.y.0 + 10.0) as i32))
+                .collect();
+            (ids, points)
+        })
+        .unwrap();
+    (f, ids, points)
+}
+impl Fix {
+    fn move_to(&self, (x, y): (i32, i32)) {
+        self.window.set_test_cursor(Some((x, y))).unwrap();
+        self.post(WM_MOUSEMOVE, 0, pack(x, y));
+        pump();
+    }
+    fn card_tab(&self) -> Option<TabId> {
+        self.window.hover_card().unwrap().map(|c| c.0)
+    }
+}
+
+#[test]
+fn a_hover_card_comes_back_at_once_only_within_300_ms_of_leaving() {
+    let (f, ids, at) = card_fixture();
+    let empty = (at[2].0 + 300, at[2].1);
+    f.move_to(at[1]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[1]));
+    f.move_to(empty);
+    assert_eq!(f.card_tab(), None);
+    f.clock.set_ms(T0 + 299.0);
+    f.move_to(at[2]);
+    assert_eq!(f.card_tab(), Some(ids[2]), "back within 300 ms: no wait");
+    f.move_to(empty);
+    f.clock.set_ms(T0 + 299.0 + 301.0);
+    f.move_to(at[1]);
+    assert_eq!(f.card_tab(), None, "later: it waits again");
+    assert_eq!(f.window.hover_card_waiting().unwrap(), Some(ids[1]));
+}
+
+#[test]
+fn a_click_a_key_or_a_menu_puts_the_hover_card_away_until_another_tab() {
+    let (f, ids, at) = card_fixture();
+    f.move_to(at[1]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[1]));
+    // A click: the card does not come back on the same tab, at once or later.
+    f.post(WM_LBUTTONDOWN, 1, pack(at[1].0, at[1].1));
+    f.post(WM_LBUTTONUP, 0, pack(at[1].0, at[1].1));
+    pump();
+    f.move_to((at[1].0 + 1, at[1].1));
+    assert_eq!(f.card_tab(), None);
+    assert_eq!(f.window.hover_card_waiting().unwrap(), None);
+    // Another tab gets one.
+    f.move_to(at[2]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[2]));
+    // A key.
+    f.post(WM_KEYDOWN, 0x10, 1);
+    pump();
+    assert_eq!(f.card_tab(), None);
+    f.move_to((at[2].0 + 1, at[2].1));
+    assert_eq!(f.card_tab(), None);
+    // An open menu.
+    f.move_to(at[0]);
+    f.window.hover_card_tick().unwrap();
+    assert_eq!(f.card_tab(), Some(ids[0]));
+    f.window.open_menu(model(), anchor()).unwrap();
+    assert_eq!(f.card_tab(), None);
+}
+
+use qe_shell::TabId;

@@ -549,3 +549,34 @@ fn saved_images_of_the_hover_card() {
         }
     }
 }
+
+#[test]
+fn the_active_tabs_curve_leaves_its_neighbors_hover_shape_whole() {
+    for name in ["light", "dark"] {
+        let theme = theme_for(name);
+        let mut s = sample(name, false);
+        // The tab right of the active one, under the pointer.
+        let b = s.tab_rects()[1];
+        s.handle(
+            &InputEvent {
+                time_us: 0,
+                kind: InputKind::MouseMove {
+                    at: Point {
+                        x: Dip(b.x.0 + b.width.0 / 2.0),
+                        y: Dip(b.y.0 + 10.0),
+                    },
+                },
+            },
+            &mut qe_api::ViewContext::default(),
+        );
+        let image = render_strip(&s, &theme, 96, WIDTH, HEIGHT);
+        // The hover shape starts 3 into the slot and ends 28 below the tab's top. Its
+        // lower left corner is round, but this pixel is inside it, and inside the
+        // active tab's right curve too.
+        let body = b.x.0 + 3.0;
+        let bottom = b.y.0 + 28.0;
+        let inside = pixel(&image, (body + 5.0) as u32, (bottom - 4.0) as u32);
+        let middle = pixel(&image, (body + 20.0) as u32, (bottom - 4.0) as u32);
+        assert_eq!(inside, middle, "{name}: the curve cut the hover shape");
+    }
+}
